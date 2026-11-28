@@ -27,6 +27,8 @@
 #include "rko_lio/core/lio.hpp"
 #include "rko_lio/core/process_timestamps.hpp"
 #include "rko_lio/core/radar_ego_velocity.hpp"
+#include "rko_lio/driver/driver_config.hpp"
+#include "rko_lio/driver/offline_driver.hpp"
 // stl
 #include <atomic>
 #include <deque>
@@ -50,9 +52,9 @@
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
-#include <tf2_ros/buffer.h>
-#include <tf2_ros/transform_broadcaster.h>
-#include <tf2_ros/transform_listener.h>
+#include <tf2_ros/buffer.hpp>
+#include <tf2_ros/transform_broadcaster.hpp>
+#include <tf2_ros/transform_listener.hpp>
 
 namespace rko_lio::ros {
 // Shared helper used by both the threaded and sequential nodes.
@@ -108,6 +110,8 @@ public:
   std::string imu_topic;
   std::string imu_frame = ""; // default: get from the first imu message
   std::string lidar_topic;
+  /** Point field used for the photometric intensity images. */
+  std::string photometric_channel = "intensity";
   std::string lidar_frame = ""; // default: get from the first lidar message
   std::string base_frame;
   std::string odom_frame = "odom";
@@ -118,10 +122,17 @@ public:
   bool dump_results = false;
   std::string results_dir = "results";
   std::string run_name = "rko_lio_run";
+  rclcpp::OnShutdownCallbackHandle shutdown_callback_handle;
 
   bool invert_odom_tf = false;
   bool publish_lidar_acceleration = false;
   bool publish_deskewed_scan = false;
+  // Voxel size (m) of the published deskewed scan; 0 publishes every point. A recorded backend input of a long
+  // 32-beam mission otherwise fills a small disk, and the backend thins the scans to its own leaf size anyway.
+  double deskewed_scan_voxel_size = 0.0;
+  // See core/imu_acceleration_unit.hpp; the scale is fixed by the first IMU message.
+  std::string imu_acceleration_unit = "mps2";
+  double imu_acceleration_scale = 0.0;
   bool publish_local_map = false;
 
   Sophus::SE3d extrinsic_imu2base;
@@ -205,7 +216,6 @@ public:
   BaseNode() = delete;
   BaseNode(const std::string& node_name, const rclcpp::NodeOptions& options);
 
-  void parse_cli_extrinsics();
   bool check_and_set_extrinsics();
 
   // Parse the message's frame_id into target_frame on first sight, throw if neither header nor static extrinsics
@@ -214,6 +224,9 @@ public:
   bool ensure_frame_and_extrinsics(std::string& target_frame,
                                    const std::string& msg_frame,
                                    std::string_view kind);
+
+  // imu_msg_to_imu_data with the acceleration converted to m/s^2.
+  core::ImuControl imu_data_in_mps2(const sensor_msgs::msg::Imu& imu_msg);
 
   std::tuple<core::Timestamps, core::Vector3dVector>
   process_lidar_msg(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& lidar_msg) const;

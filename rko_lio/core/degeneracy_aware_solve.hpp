@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #include "persistent_weak_direction.hpp"
 
@@ -38,6 +39,9 @@ struct DegeneracyAwareSolveConfig {
   double well_conditioned_ratio = 1.0e-6;
   double multiplicity_relative_gap = 1.0e-8;
   double degenerate_prior_weight = 0.25;
+  /** Blend the prior only along the weakest pure translation (see
+   *  translation_only_degeneracy_update); the rotation stays the ICP's. */
+  bool translation_only = false;
   bool require_persistent_direction = false;
   double persistent_direction_min_absolute_cosine = 0.98;
   PersistentWeakDirectionState persistent_direction;
@@ -67,6 +71,71 @@ inline bool has_weak_information_direction(
   return trace > 1.0e-12 &&
          solver.eigenvalues().minCoeff() / trace <
              std::max(0.0, normalized_eigenvalue_threshold);
+}
+
+/** Smallest eigenvalue of the translation block of ``H`` (its first three coordinates) over the
+ *  block's trace: how well the scan observes its weakest direction of translation, 1/3 when
+ *  it observes every direction alike and near 0 along a tunnel's axis. NaN for an empty or
+ *  non-finite system. (C++14: graph_based_slam includes this header.) */
+inline double weakest_translation_share(const Eigen::Matrix<double, 6, 6>& H) {
+  const Eigen::Matrix3d translation = 0.5 * (H.block<3, 3>(0, 0) + H.block<3, 3>(0, 0).transpose());
+  if (!translation.allFinite()) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(translation);
+  const double trace = solver.eigenvalues().sum();
+  if (solver.info() != Eigen::Success || !std::isfinite(trace) || trace <= 1.0e-12) {
+    return std::numeric_limits<double>::quiet_NaN();
+  }
+  return solver.eigenvalues().minCoeff() / trace;
+}
+
+/** Translation information left once the rotation is free to adjust: the Schur complement
+ *  H_tt - H_tr H_rr^-1 H_rt of ``H`` (translation first, rotation last). Its smallest
+ *  eigenvector is the translation the scan observes least, a tunnel's axis, without the
+ *  rotation-translation mix of the 6-DoF eigenvectors. */
+inline Eigen::Matrix3d translation_schur_information(const Eigen::Matrix<double, 6, 6>& H) {
+  const Eigen::Matrix<double, 6, 6> symmetric = 0.5 * (H + H.transpose());
+  const Eigen::Matrix3d H_tt = symmetric.block<3, 3>(0, 0);
+  const Eigen::Matrix3d H_tr = symmetric.block<3, 3>(0, 3);
+  const Eigen::Matrix3d H_rr = symmetric.block<3, 3>(3, 3);
+  const Eigen::Matrix3d schur = H_tt - H_tr * H_rr.ldlt().solve(H_tr.transpose());
+  return 0.5 * (schur + schur.transpose());
+}
+
+/** Degeneracy-aware update that touches only a pure translation. ``update`` is the ICP's
+ *  Gauss-Newton step; if the weakest eigenvalue of translation_schur_information(H) over its
+ *  trace is below ``share_threshold``, the step's component along that translation axis e is
+ *  replaced by (1 - w) x ICP + w x prior, and the other five coordinates take the least-cost
+ *  adjustment for it (x += H^-1 e d / (e' H^-1 e)), so the rotation stays the ICP's best
+ *  given the translation. Returns whether it intervened. */
+inline bool translation_only_degeneracy_update(const Eigen::Matrix<double, 6, 6>& H,
+                                               const Eigen::Matrix<double, 6, 1>& prior_update,
+                                               const double share_threshold,
+                                               const double prior_weight,
+                                               Eigen::Matrix<double, 6, 1>& update) {
+  const Eigen::Matrix3d schur = translation_schur_information(H);
+  if (!schur.allFinite()) {
+    return false;
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(schur);
+  const double trace = solver.eigenvalues().sum();
+  if (solver.info() != Eigen::Success || !std::isfinite(trace) || trace <= 1.0e-12 ||
+      solver.eigenvalues()(0) / trace >= share_threshold) {
+    return false;
+  }
+  Eigen::Matrix<double, 6, 1> e = Eigen::Matrix<double, 6, 1>::Zero();
+  e.head<3>() = solver.eigenvectors().col(0);
+  const Eigen::Matrix<double, 6, 1> h_inv_e = (0.5 * (H + H.transpose())).ldlt().solve(e);
+  const double denominator = e.dot(h_inv_e);
+  if (!h_inv_e.allFinite() || !(denominator > 1.0e-12)) {
+    return false;
+  }
+  const double weight = std::max(0.0, std::min(1.0, prior_weight));
+  const double icp_component = e.dot(update);
+  const double target = (1.0 - weight) * icp_component + weight * e.dot(prior_update);
+  update += h_inv_e * ((target - icp_component) / denominator);
+  return weight > 0.0;
 }
 
 inline DegeneracyAwareSolveResult solve_degeneracy_aware(
@@ -108,6 +177,24 @@ inline DegeneracyAwareSolveResult solve_degeneracy_aware(
   }
 
   const double prior_weight = std::max(0.0, std::min(1.0, config.degenerate_prior_weight));
+  if (config.translation_only) {
+    result.update = symmetric.ldlt().solve(-b);
+    if (!result.update.allFinite()) {
+      result.update.setZero();
+      return result;
+    }
+    result.intervention_applied = translation_only_degeneracy_update(
+        H, prior_update, config.well_conditioned_ratio, prior_weight, result.update);
+    result.used_prior = result.intervention_applied;
+    result.degenerate_count = result.intervention_applied ? 1 : 0;
+    result.valid = result.update.allFinite();
+    if (!result.valid) {
+      result.update.setZero();
+      result.used_prior = false;
+      result.intervention_applied = false;
+    }
+    return result;
+  }
   if (config.require_persistent_direction) {
     result.update = H.ldlt().solve(-b);
     if (!result.update.allFinite()) {

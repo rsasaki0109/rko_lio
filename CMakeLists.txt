@@ -21,7 +21,7 @@
 # SOFTWARE.
 
 cmake_minimum_required(VERSION 3.22.0)
-project(rko_lio LANGUAGES CXX)
+project(rko_lio LANGUAGES CXX C)
 
 if(POLICY CMP0135)
   cmake_policy(SET CMP0135 NEW)
@@ -32,7 +32,14 @@ option(RKO_LIO_BUILD_TESTS "Build core C++ tests" OFF)
 option(RKO_LIO_FETCH_CONTENT_DEPS
        "Fetch dependencies via FetchContent instead of using find_package" OFF)
 
+option(BUILD_TESTING "Build ROS package tests" ON)
+# Eigen's subproject configuration rewrites the cache option. Keep our
+# requested value in this directory's scope while configuring dependencies.
+set(BUILD_TESTING "${BUILD_TESTING}")
+
 include(cmake/dependencies.cmake)
+# Retain the choice on later configure runs that omit -DBUILD_TESTING.
+set(BUILD_TESTING "${BUILD_TESTING}" CACHE BOOL "Build ROS package tests" FORCE)
 include(cmake/compat_target_sources.cmake)
 
 find_package(Eigen3 3.4 REQUIRED CONFIG)
@@ -41,6 +48,7 @@ find_package(TBB REQUIRED CONFIG)
 find_package(tsl-robin-map REQUIRED CONFIG)
 
 add_subdirectory(rko_lio/core)
+add_subdirectory(rko_lio/driver)
 
 if(NOT RKO_LIO_BUILD_ROS)
   message(STATUS "RKO_LIO_BUILD_ROS is OFF. Skipping ROS Build.")
@@ -65,6 +73,31 @@ else()
 
   if(BUILD_TESTING)
     find_package(ament_cmake_gtest REQUIRED)
+    ament_add_gtest(test_initialized_output test/test_initialized_output.cpp)
+    if(TARGET test_initialized_output)
+      target_link_libraries(test_initialized_output rko_lio::core)
+    endif()
+    ament_add_gtest(test_gyro_deskew_history test/test_gyro_deskew_history.cpp)
+    if(TARGET test_gyro_deskew_history)
+      target_link_libraries(test_gyro_deskew_history rko_lio::core)
+    endif()
+    ament_add_gtest(test_robust_gravity_residual test/test_robust_gravity_residual.cpp)
+    if(TARGET test_robust_gravity_residual)
+      target_link_libraries(test_robust_gravity_residual rko_lio::core)
+    endif()
+    ament_add_gtest(test_imu_acceleration_unit test/test_imu_acceleration_unit.cpp)
+    if(TARGET test_imu_acceleration_unit)
+      target_link_libraries(test_imu_acceleration_unit rko_lio::core)
+    endif()
+    ament_add_gtest(test_driver_point_cloud test/test_driver_point_cloud.cpp)
+    if(TARGET test_driver_point_cloud)
+      target_link_libraries(test_driver_point_cloud rko_lio::ros::utils rko_lio::driver)
+    endif()
+    ament_add_gtest(test_latest_pending test/test_latest_pending.cpp)
+    if(TARGET test_latest_pending)
+      target_link_libraries(test_latest_pending rko_lio::ros)
+    endif()
+
     ament_add_gtest(
       test_direct_visual_odometry
       test/test_direct_visual_odometry.cpp)
@@ -87,10 +120,22 @@ else()
       target_link_libraries(test_gravity_alignment rko_lio::core)
     endif()
     ament_add_gtest(
+      test_output_position_filter
+      test/test_output_position_filter.cpp)
+    if(TARGET test_output_position_filter)
+      target_link_libraries(test_output_position_filter rko_lio::core)
+    endif()
+    ament_add_gtest(
       test_localizability_weighting
       test/test_localizability_weighting.cpp)
     if(TARGET test_localizability_weighting)
       target_link_libraries(test_localizability_weighting rko_lio::core)
+    endif()
+    ament_add_gtest(
+      test_refine_keypoints
+      test/test_refine_keypoints.cpp)
+    if(TARGET test_refine_keypoints)
+      target_link_libraries(test_refine_keypoints rko_lio::core)
     endif()
     ament_add_gtest(
       test_kinematic_velocity_gate
@@ -103,6 +148,12 @@ else()
       test/test_kinematic_velocity_blend.cpp)
     if(TARGET test_kinematic_velocity_blend)
       target_link_libraries(test_kinematic_velocity_blend rko_lio::core)
+    endif()
+    ament_add_gtest(
+      test_stall_guard
+      test/test_stall_guard.cpp)
+    if(TARGET test_stall_guard)
+      target_link_libraries(test_stall_guard rko_lio::core)
     endif()
     ament_add_gtest(
       test_kinematic_scene_range_gate
@@ -129,7 +180,7 @@ else()
 
   if(NOT RKO_LIO_FETCH_CONTENT_DEPS AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.23")
     install(
-      TARGETS rko_lio.core rko_lio.ros rko_lio.ros.utils
+      TARGETS rko_lio.core rko_lio.driver rko_lio.ros rko_lio.ros.utils
       EXPORT rko_lioTargets
       FILE_SET HEADERS)
 

@@ -32,6 +32,12 @@ compat_target_sources(
           test_preprocess_scan.cpp
           test_imu_integration.cpp
           test_register_scan.cpp
+          test_photometric.cpp
+          test_bump_image_map.cpp
+          test_bump_rotation_gate.cpp
+          test_inertial_window.cpp
+          test_gait_speed.cpp
+          test_weakest_translation_share.cpp
   PUBLIC
   FILE_SET
   HEADERS

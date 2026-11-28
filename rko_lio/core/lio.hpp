@@ -29,13 +29,25 @@
 
 #pragma once
 #include "intensity_profile.hpp"
+#include "gyro_deskew_history.hpp"
 #include "oriented_intensity_grid.hpp"
+#include "bump_image_map.hpp"
+#include "bump_rotation_gate.hpp"
+#include "inertial_window.hpp"
+#include "gait_speed.hpp"
+#include "gravity_alignment.hpp"
+#include "output_position_filter.hpp"
+#include "photometric_features.hpp"
+#include "photometric_image.hpp"
 #include "persistent_weak_direction.hpp"
 #include "selective_visual_fusion.hpp"
+#include "stall_guard.hpp"
 #include "voxel_hash_map.hpp"
 #include "util.hpp"
+#include <algorithm>
 #include <array>
 #include <deque>
+#include <tuple>
 #include <limits>
 #include <optional>
 #include <string>
@@ -43,6 +55,17 @@
 
 /** Core namespace containing LIO data structures and state definitions. */
 namespace rko_lio::core {
+
+/** `position` moved back onto the sphere of `radius` around `anchor` if it lies outside
+ *  (start_standstill_hold_radius). */
+inline Eigen::Vector3d clamp_to_radius(const Eigen::Vector3d& position,
+                                       const Eigen::Vector3d& anchor,
+                                       const double radius) {
+  const Eigen::Vector3d offset = position - anchor;
+  const double distance = offset.norm();
+  if (distance <= radius) return position;
+  return anchor + offset * (std::max(radius, 0.0) / distance);
+}
 
 struct VisualPosePrior {
   Nsec time{0};
@@ -129,6 +152,11 @@ public:
     /** Max points per voxel. */
     int max_points_per_voxel = 20;
 
+    /** Keep the local map's points as 32-bit offsets from their voxel's corner instead of 64-bit
+     *  coordinates: half the memory of the map's points (12 instead of 24 bytes a point), within
+     *  about 1e-8 m of the point at a 0.25 m voxel. The trajectory changes by that rounding. */
+    bool local_map_compact_points = false;
+
     /** Maximum lidar range (m). */
     double max_range = 100.0;
 
@@ -137,6 +165,57 @@ public:
 
     /** ICP convergence threshold. */
     double convergence_criterion = 1e-5;
+
+    /** Take Levenberg-Marquardt steps in the registration instead of plain Gauss-Newton:
+     *  damp the step in body coordinates and accept it only when the cost drops (as
+     *  BIEVR-LIO does). Along a direction the scan barely constrains, such as the axis of a
+     *  tunnel, Gauss-Newton turns residual noise into large moves; in the GEODE shield
+     *  tunnels those moves add up to the registration sliding along the lining. */
+    bool icp_levenberg_marquardt = false;
+
+    /** Handheld walking only: keep the speed of the prediction at cadence times a learned
+     *  step length (GaitSpeedEstimator) along the direction of travel. Where the scan says
+     *  nothing along that direction the registration otherwise lets the speed decay to zero
+     *  or run away. */
+    bool gait_speed_prior = false;
+    double gait_window_sec = 4.0;
+    double gait_min_peak_fraction = 0.25;
+    double gait_min_magnitude_std = 0.5;
+    double gait_min_step_length = 0.5;
+    double gait_max_step_length = 1.0;
+    /** Step length (m) used until enough has been learned (0: wait). Walkers in the GEODE
+     *  shield tunnels take 0.58-0.79 m steps. */
+    double gait_default_step_length = 0.7;
+    /** Registered speed (m/s) needed to update the direction of travel. */
+    double gait_min_direction_speed = 0.5;
+    /** While the prediction runs at the gait speed, limit the registration's correction
+     *  along the direction of travel to this much per scan (m, 0: no limit). A stalled
+     *  scan otherwise enters the map at the stalled pose, and the map then holds the next
+     *  scans back; the gait is the independent speed that tells the two apart. */
+    double gait_max_correction_m = 0.0;
+    /** Flip the direction of travel when the IMU, integrated from the velocity this long
+     *  ago (s), says the walker now moves the other way faster than gait_min_direction_speed
+     *  (walking back without turning the sensor). 0 disables. */
+    double gait_reversal_lookback_sec = 4.0;
+    /** Scale the whole velocity to the gait speed, keeping its direction, instead of only
+     *  replacing its component along the direction of travel (see apply_gait_speed). */
+    bool gait_sets_speed = false;
+    /** Once the step is learned, a scan in a gap of the cadence (turning, stopping) whose
+     *  registered speed exceeds the last gait speed keeps the walker's bounds (see
+     *  hold_gait_speed) and the along-travel correction limit. */
+    bool gait_hold_without_cadence = false;
+    /** Standard deviation (m/s^2) of the specific force magnitude over the last second below
+     *  which a walker without a cadence is standing. */
+    double gait_standing_accel_std = 0.3;
+    /** Limit the registration's correction along the travel (gait_max_correction_m) only while
+     *  its weakest translation information is below this share of the trace (a tunnel's axis);
+     *  where it sees every direction (a stairwell, a room) its correction stands. 0 limits it
+     *  everywhere. */
+    double gait_correction_weak_ratio = 0.0;
+    /** Initial damping as a fraction of the largest diagonal entry of the system. */
+    double icp_lm_initial_lambda_factor = 1e-9;
+    /** Damping increases tried per iteration before giving up on a step. */
+    int icp_lm_max_attempts = 20;
 
     /** Max distance for correspondences (m). */
     double max_correspondence_distance = 0.5;
@@ -153,11 +232,62 @@ public:
     /** Enable double downsampling. */
     bool double_downsample = true;
 
+    /** Preserve the complete pre-v0.3 voxel sampling pipeline. */
+    bool legacy_voxel_downsample = false;
+
+    /** Deskew rotation from the integrated gyro samples. When false, the rotation uses the
+     * interval's mean angular velocity, as before rko_lio #14. */
+    bool samplewise_gyro_deskew = true;
+
     /** Voxel-size multiplier used only for ICP keypoints in double-downsample mode. */
     double icp_keypoint_voxel_multiplier = 1.5;
 
+    /** Scans with fewer ICP keypoints are not registered. A mostly occluded scan (sensor
+     *  covered by a hand or the body) can still yield a few dozen keypoints, and ICP on those
+     *  can slide along a weakly observed direction and write the error into the map. */
+    size_t min_icp_keypoints = 10;
+
+    /** When positive, a scan with fewer than min_icp_keypoints keypoints takes its keypoints
+     *  again at voxel_size times this multiplier (from the map-resolution downsample in
+     *  double-downsample mode) before it is dropped. A small scene, such as a stairwell, can
+     *  leave too few keypoints at the regular keypoint voxel while the scan itself is full. */
+    double keypoint_shortfall_voxel_multiplier = 0.0;
+
     /** Minimum weight for orientation regularization. */
     double min_beta = 200;
+
+    /** Estimate the velocity from the pose at least this long ago (s) instead of the
+     *  previous scan's (0 keeps the previous scan). Over one 0.1 s scan a single wrong
+     *  correction of a few decimetres becomes a velocity error of metres per second, and
+     *  a registration that constrains the translation weakly (open ground while turning
+     *  fast) cannot pull the next prediction back. */
+    double velocity_window_sec = 0.0;
+
+    /** BIEVR-LIO style inertial window (InertialWindow): hold the registered poses of the
+     *  last inertial_window_sec fixed and solve the velocity at every scan and the IMU
+     *  biases from the IMU between them. The newest velocity replaces the estimate above
+     *  for the next prediction and deskew, and the biases replace imu_bias. The
+     *  registration itself never sees the IMU. On ENWIDE this halves RunwayD's error but
+     *  costs TunnelD and RunwayS; in the GEODE shield tunnels the window fits the
+     *  registration's slip along the axis as an accelerometer bias and makes it worse,
+     *  so it stays off by default. */
+    bool inertial_window = false;
+    double inertial_window_sec = 10.0;
+    int inertial_window_min_intervals = 10;
+    /** Residual weights (1 / sigma): rotation (rad), velocity (m/s), position (m). */
+    double inertial_window_rotation_weight = 1.0;
+    double inertial_window_velocity_weight = 1.0;
+    double inertial_window_position_weight = 1.0;
+    /** Weights (1 / sigma) of the priors keeping the biases near their last estimates. */
+    double inertial_window_accelerometer_bias_prior_weight = 1.0;
+    double inertial_window_gyroscope_bias_prior_weight = 10.0;
+
+    /** Do not register a scan that follows a LiDAR gap longer than this (s); take the IMU
+     *  prediction as its pose and keep it out of the map (0 disables). The first scan
+     *  after a gap is often partial and its prediction coarse, and a tunnel constrains
+     *  it so weakly that the registration can turn it by degrees (ENWIDE TunnelD). Use
+     *  it with velocity_window_sec, so the skipped scan does not set the velocity. */
+    double skip_registration_after_gap_sec = 0.0;
 
     /** Replace the legacy ICP solve with direction-aware prior blending. */
     bool degeneracy_aware_solve = false;
@@ -170,6 +300,11 @@ public:
 
     /** Motion-prior weight in an isolated degenerate direction. */
     double degeneracy_prior_weight = 0.25;
+
+    /** degeneracy_aware_solve: blend the prior only along the weakest pure translation (the
+     *  Schur complement's), with degeneracy_well_conditioned_ratio as the threshold on its
+     *  share of the translation information; the rotation stays the ICP's. */
+    bool degeneracy_translation_only = false;
 
     /** Require a weak world-frame direction to persist across scans before intervention. */
     bool degeneracy_persistence_gate = false;
@@ -271,6 +406,77 @@ public:
      *  regularization, whose Kalman-filter reference is built with the current rotation
      *  estimate and therefore tracks -- instead of observing -- slow pitch/roll drift. */
     bool gravity_window_alignment = false;
+    /** Largest correction (deg) per scan the registration may make to the gyro-predicted
+     *  roll and pitch (0: no limit). Yaw stays with the registration. A 16-beam LiDAR on a
+     *  vehicle pulls the pitch by about 1 deg/s in tunnels and on bridges; the gyro holds
+     *  it, and gravity_window_alignment corrects the absolute tilt. */
+    double max_tilt_correction_deg = 0.0;
+    /** Largest correction (deg) per scan the registration may make to the gyro-predicted yaw (0: no
+     *  limit). In a stairwell or a narrow passage the scan can constrain the heading poorly, and a
+     *  registration that follows the walls turns the frame by degrees within a second. */
+    double max_yaw_correction_deg = 0.0;
+    /** With max_tilt_correction_deg: the limit is at least this multiple of the median of the
+     *  registration's roll/pitch corrections of the gyro prediction over every scan so far, taken
+     *  before the limit (0: a fixed limit). A rig whose gyro prediction is routinely corrected by
+     *  more than the fixed limit (a consumer IMU on a walking humanoid, about 0.16 deg per moving
+     *  scan against 0.04 for a STIM320 on a legged robot) keeps its routine corrections, while a
+     *  correction well above the rig's routine is still limited. */
+    double max_tilt_correction_median_factor = 0.0;
+    /** Scans whose corrections the median needs before it is used; the fixed limit applies until
+     *  then. */
+    int max_tilt_correction_median_min_scans = 100;
+    /** Track the gyro bias from the registration (s; 0: off). After the tilt limit, the attitude
+     *  the scan keeps differs from the gyro prediction by delta (body frame); a bias error e
+     *  makes delta = e * dt, so each scan moves the bias by -delta / time constant, a first-order
+     *  low-pass of the registration's rate correction. The 0.1-s initialization average of a
+     *  standing legged robot can be several mrad/s off (its sway), which a tilt limit otherwise
+     *  carries into the world frame. */
+    double gyro_bias_time_constant_sec = 0.0;
+    /** Scans whose kept correction exceeds this (deg) leave the gyro bias alone. */
+    double gyro_bias_max_correction_deg = 1.0;
+    /** Track the gyro bias only on scans that stand still: registered speed at most this (m/s;
+     *  0: every scan). On long stairs the registration tilts the attitude itself, and a bias that
+     *  follows every scan takes that in; a standing robot's scan repeats the previous one. */
+    double gyro_bias_standstill_max_speed = 0.0;
+    /** With gyro_bias_standstill_max_speed: also at most this mean gyro rate (rad/s, bias as
+     *  currently estimated; 0: no rate limit). */
+    double gyro_bias_standstill_max_rate_rad_s = 0.0;
+    /** For this long after a static initialization (s; 0: no window) the bias follows every
+     *  scan, so a bias the 0.1-s average got wrong is corrected even when the robot walks off at
+     *  once; after the window only standing scans (gyro_bias_standstill_max_speed), or none
+     *  without that gate. Never after a moving start, whose biases start at zero and whose
+     *  first corrections are the attitude's, not the bias's. */
+    double gyro_bias_start_sec = 0.0;
+    /** Treat the start as moving, and leave the IMU biases at zero, when the mean gyro rate
+     *  of the initialization interval exceeds this (rad/s; 0: always static). */
+    double initialization_max_gyro_rad_s = 0.0;
+    /** After a moving start (initialization_max_gyro_rad_s), estimate the world-frame gravity
+     *  again from this many seconds of motion (0: off), starting 1 s after the initialization:
+     *  the specific force rotated into the world frame, less the velocity change measured by the
+     *  registered positions (estimate_world_up_while_moving). The 0.1-s initialization average of a
+     *  walking start contains the gait's acceleration (GrandTour ARC-5: the world frame came out
+     *  16 deg from level). The frame and the map are kept, so the trajectory stays continuous;
+     *  only the gravity vector the filter, the propagation and the regularization use changes. */
+    double moving_start_gravity_window_sec = 0.0;
+    /** Give the gravity of moving_start_gravity_window_sec to the output filter only: the
+     *  registration, the propagation and the regularization keep the initial gravity (and so give
+     *  the same trajectory as without the window), and the filter's IMU acceleration takes the
+     *  estimate, so that the output is filtered after a moving start as well. */
+    bool moving_start_gravity_output_only = false;
+    /** Filter the output positions (published odometry, dumped trajectory) with the IMU between
+     *  scans: registered position noise in m (0: off; see output_position_filter.hpp). The
+     *  registration chain and the map are unchanged. Its prediction needs the gravity direction:
+     *  after a moving start the output stays unfiltered until moving_start_gravity_window_sec has
+     *  estimated the gravity again, and for the whole run without it. */
+    double output_filter_position_sigma = 0.0;
+    /** White acceleration noise of the output filter's motion model (m^2/s^3). */
+    double output_filter_acceleration_noise = 0.001;
+    /** Random walk of the output filter's acceleration bias (m^2/s^5). */
+    double output_filter_bias_noise = 1.0e-4;
+
+    /** Hold a vehicle's speed while its registration stalls (see stall_guard.hpp). */
+    bool vehicle_stall_guard = false;
+    StallGuardConfig stall_guard;
 
     /** Sliding window length (s) for the world-frame accelerometer mean. Long enough that
      *  quasi-steady body acceleration averages out; short enough that the drift being
@@ -299,6 +505,20 @@ public:
      *  tunnel straight traversal p90 0.04 rad/s). During long turns the window drains and
      *  the alignment goes dormant instead of injecting a false correction. */
     double gravity_alignment_max_yaw_rate_rad_s = 0.05;
+
+    /** Apply the gravity alignment as a rigid re-levelling of the local frame instead of
+     *  rotating only the new pose: the pose, the previous pose, the local map and the window
+     *  are all rotated about the current position. A pose-only correction disagrees with the
+     *  still-tilted local map, so the next registrations pull most of it back. The full
+     *  measured tilt is applied at once whenever it reaches gravity_alignment_relevel_min_tilt_rad
+     *  (gravity_alignment_gain and gravity_alignment_max_correction_rad are unused). Each
+     *  re-level rebuilds the local map once (~150 ms for 0.85 M points). The kidnap-recovery
+     *  map is not re-levelled. */
+    bool gravity_alignment_relevel_map = false;
+
+    /** Measured window tilt (rad) that triggers a re-level when gravity_alignment_relevel_map
+     *  is on. */
+    double gravity_alignment_relevel_min_tilt_rad = 0.005;
 
     /** Accelerometer-consistency velocity gate (see kinematic_velocity_gate.hpp). Clamps the
      *  per-scan velocity change along the previous motion direction to the measured body
@@ -440,6 +660,11 @@ public:
      *  no trustworthy along-track direction). */
     double localizability_min_step_m = 0.05;
 
+    /** Boost only the residual component along the matched map normal (W = I + (w - 1) n n^T)
+     *  instead of the whole point-to-point residual: the along-surface part, mostly the spacing
+     *  of the map points, keeps its unit weight. */
+    bool localizability_normal_only = false;
+
     /** Correct translation along a confirmed persistent weak direction using scan-to-scan
      *  cross-correlation of a 1D reflectivity/intensity profile built along that axis.
      *  Recovers along-tunnel translation that geometric ICP under-observes in self-similar
@@ -547,6 +772,128 @@ public:
 
     /** Maximum ICP iterations for each relocalization hypothesis. */
     int relocalization_max_iterations = 15;
+
+    /** Add photometric terms from LiDAR intensity images to the ICP solve (COIN-LIO style,
+     *  see photometric_features.hpp). Needs organized scans matching photometric_model and
+     *  per-point intensities; register through the extrinsic overload. Default off. */
+    bool photometric = false;
+
+    /** Weight of one photometric residual (per filtered intensity unit) relative to a
+     *  point-to-point ICP residual in metres. About three times COIN-LIO's point-to-plane
+     *  value: point-to-point correspondences also hold the pose along the weak axis. */
+    double photometric_scale = 0.003;
+
+    /** Patches are added along translation directions with fewer than this many aligned
+     *  surface normals (COIN-LIO's n_uninformative). */
+    double photometric_weak_direction_min_contribution = 25.0;
+
+    /** Grid step (rows, columns) of the surface normals used to find weak directions. */
+    int photometric_normal_row_step = 4;
+    int photometric_normal_col_step = 8;
+
+    /** Leave translation along the weak directions to the photometric terms: the
+     *  point-to-point ICP information along them is projected out whenever patches
+     *  contribute (experimental). */
+    bool photometric_free_weak_axis = false;
+
+    /** Skip the photometric terms on a scan that follows a gap in the LiDAR stream longer
+     *  than this (s): the prediction across the gap is too coarse for 5x5 patches, and a
+     *  wrong patch association can pull the pose far off (ENWIDE TunnelD lost 13 deg of
+     *  yaw across a 0.28 s gap). Patches are still tracked and refreshed on that scan. */
+    double photometric_max_scan_interval_sec = 0.15;
+
+    LidarImageModel photometric_model;
+    IntensityImageConfig photometric_image;
+    PhotometricFeatureConfig photometric_features;
+
+    /** Register against voxel-wise height ("bump") images instead of point-to-point
+     *  (fork addition, default off; see bump_image_map.hpp). The bump map holds every
+     *  deskewed point; registration uses a `bump_image_source_voxel_size` downsample of
+     *  the scan, keeping all points in the `bump_image_informed_voxels` map voxels with
+     *  the most relief. */
+    bool bump_image_registration = false;
+    BumpImageMapConfig bump_image_map;
+    double bump_image_source_voxel_size = 0.1;
+    int bump_image_informed_voxels = 300;
+    double bump_image_huber_delta = 0.1;
+    /** Add the point-to-point system of the ICP keypoints to the bump system with this weight,
+     *  each averaged over its own residuals (0 keeps the bump terms alone). The informed voxels
+     *  are the map voxels with the most relief; in an open scene they lie mostly on the ground
+     *  near the sensor, and the registration slips along it (GrandTour ARC-3 at 307 s, BIEVR-LIO
+     *  in the same place), while the keypoints keep the far structure that holds the translation. */
+    double bump_image_point_to_point_weight = 0.0;
+    /** Add the point-to-point terms only once the registered pose has been this far (m) from the
+     *  first pose (0: from the first scan). While a legged robot stands at the start on an open
+     *  field, the people walking around it are most of what the keypoints see, and the
+     *  point-to-point terms follow them (GrandTour SNOW-3: 0.089 m with them from the start,
+     *  0.027 m with the bump terms alone); the bump terms keep the ground's relief. */
+    double bump_image_point_to_point_start_distance = 0.0;
+    /** Register a scan again without the bump terms when they turn the pose more than
+     *  this (deg) away from the IMU prediction (0 disables). In a circular tunnel the roll
+     *  about the axis is unobservable and the bump images slip around it by degrees per
+     *  scan, while a correctly registered scan stays within about 1.6 deg (GEODE, ENWIDE). */
+    double bump_image_max_rotation_correction_deg = 0.0;
+    /** Fall back only when at least ``bump_image_rotation_fallback_min_count`` of the last
+     *  ``bump_image_rotation_fallback_window`` scans (this one included) exceeded the
+     *  correction limit, so an isolated large correction that was right keeps its bump
+     *  result. 1 / 1 falls back on every exceeding scan. */
+    int bump_image_rotation_fallback_window = 1;
+    int bump_image_rotation_fallback_min_count = 1;
+    /** Above this correction (deg) a scan falls back at once, whatever the window says
+     *  (0 disables). */
+    double bump_image_rotation_hard_limit_deg = 0.0;
+
+    /** Close-scene settings. When close_scene_max_median_range is positive, a scan whose
+     *  keypoints lie at a median distance below it (m) from the sensor is registered with the
+     *  close_scene_* keys below in place of the corresponding settings (a key at 0 keeps the
+     *  setting); every other scan uses the configuration as it is. On the development data,
+     *  rooms, garages and corridors lie below 9.1 m and open outdoor scenes above 13 m. */
+    double close_scene_max_median_range = 0.0;
+    double close_scene_max_correspondence_distance = 0.0;
+    /** A positive boost turns the localizability weighting on for close scenes. */
+    double close_scene_localizability_boost = 0.0;
+    bool close_scene_localizability_normal_only = false;
+
+    /** When positive, every scan interval while the sensor is still within this distance (m)
+     *  of where it started, and whose IMU shows no rotation (mean gyro below
+     *  initialization_max_gyro_rad_s) and no shaking (standard deviation of the acceleration
+     *  magnitude below start_standstill_max_accel_std), re-estimates the IMU biases from that
+     *  interval and holds the velocity at zero. A legged robot often settles for a moment and
+     *  then stands still before it walks off: the initialization interval sees the settling,
+     *  leaves the biases at zero, and in a scene that does not constrain the horizontal (a
+     *  flat snow field seen by a narrow-FOV LiDAR) the IMU then drifts while it stands. 0 off. */
+    double start_standstill_radius = 0.0;
+    /** Apply start_standstill_radius (and all its handling) only after a moving start; a static
+     *  start then runs as without it. */
+    bool start_standstill_moving_start_only = false;
+    double start_standstill_max_accel_std = 0.5;
+    /** With start_standstill_radius: a standing-still interval also keeps the position (the scan
+     *  is not registered: around a robot standing in an open field, people walking past can be
+     *  the only things that constrain the horizontal, and the registration follows them); the
+     *  attitude follows the gyro. */
+    bool start_standstill_hold = false;
+    /** With start_standstill_hold: 0 keeps the position of a standing interval; a positive radius
+     *  (m) registers the scan and keeps the position within this distance of where the robot
+     *  started standing (a legged robot shifts by a few centimetres while it stands, which a
+     *  well-constrained registration follows; people walking past pull it further). Standing scans
+     *  are not added to the map either way. */
+    double start_standstill_hold_radius = 0.0;
+    /** Mean gyro rate (rad/s) below which an interval counts as standing still (0: use
+     *  initialization_max_gyro_rad_s). */
+    double start_standstill_max_gyro_rad_s = 0.0;
+    /** The standstill handling ends this long (s) after the first scan, whatever the IMU says. */
+    double start_standstill_max_sec = 60.0;
+    /** How a standing interval near the start sets the IMU biases: "interval" (each interval
+     *  replaces them with its own means; the default), "average" (the mean over every standing
+     *  interval so far: a legged robot sways while it stands, and one 0.1-s interval takes the
+     *  sway for a gyro bias of several mrad/s, far above a tactical-grade IMU's), or "none"
+     *  (the biases are left as they are; the velocity is still held at zero). */
+    std::string start_standstill_bias = "interval";
+    /** When positive, a close scan whose registration with the close-scene settings leaves
+     *  fewer than this fraction of its keypoints within their correspondence cap is
+     *  registered again: first with the base settings, then with the close-scene settings
+     *  starting from that result. */
+    double close_scene_min_inlier_fraction = 0.0;
   };
 
   /** Configuration parameters. */
@@ -554,6 +901,7 @@ public:
 
   /** Local map. */
   VoxelHashMap map;
+  BumpImageMap bump_map;
 
   /** Global sparse map used for kidnap relocalization. This map is never pruned. */
   VoxelHashMap relocalization_map;
@@ -573,7 +921,21 @@ public:
   /** IMU measurement statistics since last LiDAR frame. */
   IntervalStats interval_stats;
 
+  /** Scans whose predicted speed came from the gait (gait_speed_prior). */
+  std::size_t gait_speed_applied_count = 0;
+  std::optional<double> gait_step_length() const { return _gait.step_length(); }
+
+  /** Inertial window solves (inertial_window). */
+  std::size_t inertial_window_solve_count = 0;
+  const InertialWindow& inertial_window() const { return _inertial_window; }
+
+
   explicit LIO(const Config& config_);
+
+  /** Whether a seeded pose has a finalized world orientation for publication. */
+  bool has_initialized_pose() const {
+    return lidar_state.time > Nsec{0} && (!config.initialization_phase || _initialized);
+  }
 
   /** Add an IMU measurement expressed in the base frame. */
   void add_imu_measurement(const ImuControl& base_imu);
@@ -636,6 +998,9 @@ public:
 
   /** Sequence of registered scan poses with corresponding timestamps. */
   std::vector<std::pair<Nsec, Sophus::SE3d>> poses_with_timestamps;
+  /** The output trajectory when output_filter_position_sigma is set (the registered attitude and
+   *  the filtered position, one entry per entry of poses_with_timestamps); empty otherwise. */
+  std::vector<std::pair<Nsec, Sophus::SE3d>> output_poses_with_timestamps;
 
   /** Base-frame state propagated from IMU measurements. Runs ahead of `lidar_state` between scans; reset to the
    *  optimized lidar pose after each successful registration. Used for gravity compensation and for publishing
@@ -653,6 +1018,44 @@ public:
   std::size_t visual_unobservable_direction_count = 0;
   std::vector<VisualObservabilityDiagnosticsSample>
       visual_observability_diagnostics;
+
+  /** Photometric registration diagnostics: scans with an intensity image, scans whose
+   *  ICP used photometric patches, and the summed patch count over those scans. */
+  std::size_t photometric_frame_count = 0;
+  std::size_t photometric_scan_count = 0;
+  std::size_t photometric_patch_sum = 0;
+  /** Scans whose photometric terms were skipped after a LiDAR gap. */
+  std::size_t photometric_gap_skip_count = 0;
+  /** Scans registered again without the bump terms (bump_image_max_rotation_correction_deg). */
+  std::size_t bump_rotation_fallback_count = 0;
+  InertialWindow _inertial_window;
+  GaitSpeedEstimator _gait;
+  std::optional<Eigen::Vector3d> _gait_direction_body;
+  bool _gait_prediction_active = false;
+  /** World velocity change from the IMU since the last scan, and per scan: time, world
+   *  velocity after the scan, velocity change during the scan, sensor attitude. */
+  Eigen::Vector3d _gait_velocity_change = Eigen::Vector3d::Zero();
+  std::deque<std::tuple<double, Eigen::Vector3d, Eigen::Vector3d, Sophus::SO3d>> _gait_velocity_history;
+  double _gait_last_reversal_time = -1e9;
+  /** The last gait speed (m/s) from the learned step. */
+  std::optional<double> _gait_last_speed;
+  /** Scans where the IMU reversed the direction of travel. */
+  std::size_t gait_reversal_count = 0;
+  /** Scans whose along-travel correction the gait limited. */
+  std::size_t gait_correction_limited_count = 0;
+  /** Scans held through a gap in the cadence (gait_hold_without_cadence), and how many of
+   *  them stood. */
+  std::size_t gait_hold_count = 0;
+  std::size_t gait_standing_count = 0;
+  ImuPreintegration _window_preintegration;
+  Eigen::Vector3d _window_last_angular_velocity = Eigen::Vector3d::Zero();
+  Eigen::Vector3d _window_last_specific_force = Eigen::Vector3d::Zero();
+  void reset_inertial_window_interval() { _window_preintegration = ImuPreintegration{}; }
+  /** Per-scan (time [s], bump rotation correction [deg]) while the limit is active. */
+  std::vector<std::pair<double, double>> bump_rotation_corrections;
+
+  /** Tracked photometric patches. */
+  const PhotometricFeatureManager& photometric_features() const { return _photometric_features; }
 
   /** Aggregate radar-velocity-fusion diagnostics, mirroring the visual counters. */
   std::size_t radar_prior_attempt_count = 0;
@@ -685,10 +1088,27 @@ public:
    *  magnitude gate passed and a (possibly identity) correction was applied.
    *  last_tilt_rad: most recent measured window tilt. correction_rad_sum /
    *  applied_count gives the mean correction angle per applied scan. */
+  /** Speed hold for a stalled vehicle registration (vehicle_stall_guard). */
+  StallGuard stall_guard;
+  /** Scans whose roll/pitch correction hit max_tilt_correction_deg. */
+  std::size_t tilt_correction_limited_count = 0;
+  /** Scans whose yaw correction hit max_yaw_correction_deg. */
+  std::size_t yaw_correction_limited_count = 0;
+  /** Roll/pitch corrections before the limit (max_tilt_correction_median_factor), in bins of
+   *  0.001 deg from 0 to 1 deg and one bin above; their count. */
+  std::array<std::uint32_t, 1001> _tilt_correction_histogram{};
+  std::size_t _tilt_correction_count = 0;
+  /** The last limit applied (rad), for the summary. */
+  double tilt_correction_last_limit_rad = 0.0;
+  /** Scans that moved the gyro bias (gyro_bias_time_constant_sec). */
+  std::size_t gyro_bias_update_count = 0;
   std::size_t gravity_alignment_attempt_count = 0;
   std::size_t gravity_alignment_applied_count = 0;
   double gravity_alignment_last_tilt_rad = 0.0;
   double gravity_alignment_correction_rad_sum = 0.0;
+  /** Angle (deg) between the re-estimated gravity and the initial world z
+   *  (moving_start_gravity_window_sec); 0 until it is estimated. */
+  double moving_start_gravity_tilt_deg = 0.0;
 
   /** Diagnostic-only counters for the intensity-vs-ICP velocity disagreement gate: how many
    *  scans had a stored previous profile to correlate against, how many of those produced a
@@ -712,6 +1132,13 @@ public:
    *  boosted_fraction_sum / weighted_scan_count gives the mean fraction of
    *  correspondences boosted per weighted scan (final ICP iteration). */
   std::size_t localizability_attempt_count = 0;
+  /** Registered scans that used the close-scene settings (close_scene_max_median_range). */
+  std::size_t close_scene_scan_count = 0;
+  std::size_t close_scene_fallback_count = 0;
+  /** Scan intervals treated as standing still near the start (start_standstill_radius). */
+  std::size_t start_standstill_count = 0;
+  /** Scans whose keypoints were taken again at the finer voxel (keypoint_shortfall_voxel_multiplier). */
+  std::size_t keypoint_shortfall_scan_count = 0;
   std::size_t localizability_weighted_scan_count = 0;
   double localizability_boosted_fraction_sum = 0.0;
 
@@ -752,6 +1179,8 @@ public:
   double kinematic_blend_last_anchor_refresh_time_sec = -1.0;
 
 private:
+  GyroDeskewHistory gyro_deskew_history;
+
   /**
    * Initialize internal odometry state using the given lidar timestamp.
    * @param lidar_time Current lidar timestamp.
@@ -778,7 +1207,14 @@ private:
   std::optional<Sophus::SE3d> try_global_relocalization(const Vector3dVector& keypoints) const;
 
   /** Update the sliding local map and, when enabled, the unpruned recovery map. */
-  void update_maps(const Vector3dVector& map_update_frame, const Sophus::SE3d& pose);
+  /** `full_frame` is the deskewed scan for the bump map; it is ignored unless bump image
+   *  registration is enabled. */
+  void update_maps(const Vector3dVector& map_update_frame,
+                   const Sophus::SE3d& pose,
+                   const Vector3dVector* full_frame = nullptr);
+  /** Rotate the local frame (previous pose, local map, gravity window) by `correction`
+   *  about `pivot`; see Config::gravity_alignment_relevel_map. */
+  void relevel_local_frame(const Sophus::SO3d& correction, const Eigen::Vector3d& pivot);
 
   /** True if odometry initialization has been completed. */
   bool _initialized = false;
@@ -795,6 +1231,8 @@ private:
   /** Stateful weak-direction confirmation gate for the opt-in degeneracy solve. */
   PersistentWeakDirectionTracker _persistent_weak_direction_tracker;
   std::size_t _adaptive_iteration_hold_remaining = 0;
+  /** Persistence gate for bump_image_max_rotation_correction_deg (built on first use). */
+  std::optional<BumpRotationGate> _bump_rotation_gate;
 
   /** One-shot prior consumed by the next scan; never reused after rejection. */
   std::optional<VisualPosePrior> _visual_pose_prior;
@@ -815,6 +1253,11 @@ private:
     Eigen::Vector3d axis = Eigen::Vector3d::UnitX();
   };
   std::optional<StoredIntensityProfile> _previous_intensity_profile;
+
+  /** Photometric registration state: patches, and the lidar extrinsic of the scan being
+   *  registered (set by the extrinsic overload of register_scan). */
+  PhotometricFeatureManager _photometric_features;
+  Sophus::SE3d _photometric_base_from_cloud;
 
   /** Same idea as _previous_intensity_profile but for the Hessian-gate-free intensity
    *  velocity-disagreement gate: anchored to the axis/origin chosen from the *previous*
@@ -860,5 +1303,44 @@ private:
   /** Sliding window of (scan time, world-frame raw-accelerometer interval mean) samples for
    *  gravity_window_alignment. Entries older than gravity_window_sec are dropped each scan. */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _gravity_alignment_window;
+  /** The configuration with the close_scene_* keys applied, built on the first close scan. */
+  std::optional<Config> _close_scene_config;
+  /** The sensor has left the start_standstill_radius around its start. */
+  bool _left_start = false;
+  /** This scan interval stood still near the start (start_standstill_radius). */
+  bool _standstill_this_scan = false;
+  /** bump_image_point_to_point_start_distance has been reached (latched). */
+  bool _bump_point_to_point_started = false;
+  /** World-frame gravity (m/s^2): gravity() unless moving_start_gravity_window_sec re-estimated it. */
+  Eigen::Vector3d _gravity_world = gravity();
+  /** Added to the output filter's world acceleration: the estimated gravity less _gravity_world
+   *  (moving_start_gravity_output_only), zero otherwise. */
+  Eigen::Vector3d _output_filter_gravity_correction = Eigen::Vector3d::Zero();
+  /** Initialization time (s) of a moving start while its gravity window is being collected. */
+  std::optional<double> _moving_start_time;
+  std::vector<WorldSpecificForceInterval> _moving_start_intervals;
+  OutputPositionFilter _output_filter;
+  /** The output filter waits for the gravity of a moving start (output_filter_position_sigma). */
+  bool _output_filter_held = false;
+  /** The gravity has just been estimated again: the filter starts at the next recorded pose. */
+  bool _output_filter_resume = false;
+  /** The initialization interval was a moving start (initialization_max_gyro_rad_s). */
+  bool _moving_start = false;
+  /** Until this time (s) the gyro bias follows every scan (gyro_bias_start_sec). */
+  double _gyro_bias_start_until = -1.0;
+  /** Where the robot started standing (start_standstill_hold_radius); reset when it moves. */
+  std::optional<Eigen::Vector3d> _standstill_anchor;
+  /** start_standstill_bias "average": sums over the standing intervals near the start. */
+  Eigen::Vector3d _standstill_gyro_sum = Eigen::Vector3d::Zero();
+  Eigen::Vector3d _standstill_accel_bias_sum = Eigen::Vector3d::Zero();
+  double _standstill_duration = 0.0;
+  double _standstill_accel_duration = 0.0;
+  /** Append the pose just recorded in poses_with_timestamps to output_poses_with_timestamps:
+   *  filtered after a registration, otherwise the filter starts again at it. */
+  void record_output_pose(bool registered);
+  /** Collect the interval ending at current_lidar_time for moving_start_gravity_window_sec and,
+   *  once the registered poses cover the window, re-estimate _gravity_world. */
+  void update_moving_start_gravity(const Nsec& current_lidar_time, const Sophus::SO3d& current_rotation);
+  std::optional<Nsec> _first_scan_time;
 };
 } // namespace rko_lio::core

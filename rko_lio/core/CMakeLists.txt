@@ -24,10 +24,20 @@ add_library(rko_lio.core STATIC)
 
 add_library(rko_lio::core ALIAS rko_lio.core)
 
+if(MSVC)
+  # std::stable_sort's temporary buffer of Eigen-aligned types (direct_visual_odometry.cpp)
+  # instantiates std::aligned_storage with an alignment above max_align_t, which MSVC rejects
+  # unless the conforming layout is confirmed.
+  target_compile_definitions(rko_lio.core PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
+endif()
+
 compat_target_sources(
   rko_lio.core
   PRIVATE lio.cpp
+          bump_image_map.cpp
           direct_visual_odometry.cpp
+          photometric_features.cpp
+          photometric_image.cpp
           voxel_hash_map.cpp
           voxel_down_sample.cpp
           process_timestamps.cpp
@@ -36,6 +46,11 @@ compat_target_sources(
   FILE_SET
   HEADERS
   FILES ../../rko_lio/core/lio.hpp
+        ../../rko_lio/core/bump_image_map.hpp
+        ../../rko_lio/core/inertial_window.hpp
+        ../../rko_lio/core/gait_speed.hpp
+        ../../rko_lio/core/bump_rotation_gate.hpp
+        ../../rko_lio/core/gyro_deskew_history.hpp
         ../../rko_lio/core/correlation_peak_selector.hpp
         ../../rko_lio/core/correlation_score.hpp
         ../../rko_lio/core/direct_visual_odometry.hpp
@@ -43,6 +58,8 @@ compat_target_sources(
         ../../rko_lio/core/intensity_profile.hpp
         ../../rko_lio/core/oriented_intensity_grid.hpp
         ../../rko_lio/core/persistent_weak_direction.hpp
+        ../../rko_lio/core/photometric_features.hpp
+        ../../rko_lio/core/photometric_image.hpp
         ../../rko_lio/core/preprocess_scan.hpp
         ../../rko_lio/core/process_timestamps.hpp
         ../../rko_lio/core/profiler.hpp

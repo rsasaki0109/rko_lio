@@ -38,6 +38,26 @@ These show up under the top level of a Python config and as ROS launch arguments
   Disabling this for sparse sensors, like a VLP-16 compared to an Ouster-128, can potentially improve results.
   Indoor scenes can also see an improvement by disabling this.
 
+- **legacy_voxel_downsample** (`bool`, default ``False``)
+
+  Uses the unordered-map voxel sampler from before v0.3 for every downsampling
+  pass. In double-downsample mode this restores both the map input and the ICP
+  keypoint selection.
+
+  Ordering and the representatives selected by the second pass can change the
+  accumulated trajectory. Keep the modern default unless a dataset-specific
+  profile has measured a regression and records the compatibility setting in
+  its benchmark provenance.
+
+- **icp_keypoint_voxel_multiplier** (`float`, default ``1.5``)
+
+  Voxel-size multiplier for the ICP keypoint pass in double-downsample mode.
+  It does not change the half-voxel map pass and has no effect when
+  ``double_downsample`` is disabled.
+
+  Keep the default unless a dataset-specific benchmark demonstrates a bounded
+  improvement and records the setting in its provenance.
+
 - **voxel_size** (`float`, default ``1.0``)
 
   The voxel resolution of the internal local map (in meters).
@@ -124,6 +144,19 @@ These show up under the top level of a Python config and as ROS launch arguments
   This parameter influences how much importance this additional observation plays in the optimization, as we cannot have a perfect observation of the true body acceleration (the estimate is affected by gravity and the odometry itself).
   The default should be fine for most cases.
 
+- **velocity_window_sec** (`float`, default ``0.0``, fork addition)
+
+  Estimate the velocity from the pose at least this long ago instead of the previous scan's (``0`` keeps the previous scan).
+  Over one 0.1 s scan, a single wrong pose correction of a few decimetres becomes a velocity error of metres per second, and the next prediction carries it.
+  Where the registration constrains the translation weakly, as on open ground while turning fast, it cannot pull the prediction back and the velocity runs away.
+  ``0.3`` stops this on ENWIDE RunwayD, where a handheld sensor is spun at about 190 °/s.
+
+- **skip_registration_after_gap_sec** (`float`, default ``0.0``, fork addition)
+
+  Do not register a scan that follows a LiDAR gap longer than this; its pose is the IMU prediction and it stays out of the map (``0`` disables).
+  The first scan after a gap is often partial and its prediction coarse; in a tunnel the registration can then turn it by degrees.
+  Use it together with ``velocity_window_sec`` so the skipped scan does not set the velocity.
+
   You can set it ``-1`` to disable this additional cost.
 
 Extrinsics
@@ -164,6 +197,65 @@ The same overrides are surfaced as ROS launch arguments under the ``lidar_timest
    lidar_timestamps.force_relative: false
 
 (They can also be written as a nested mapping ``lidar_timestamps:\n  force_absolute: true`` -- ``launch_ros`` flattens nested dicts before passing them as parameter overrides, so both forms are equivalent.)
+
+Photometric registration (ROS, fork addition)
+---------------------------------------------
+
+In long, geometrically self-similar tunnels the point-to-point ICP slides along the
+tunnel axis. With ``photometric: true`` the ROS node also renders every organized scan
+as an intensity image and adds photometric patch residuals to each ICP iteration,
+after COIN-LIO (Pfreundschuh et al., ICRA 2024). Patches are chosen where the image
+gradient sees motion along the translation directions few surface normals face.
+It is off by default and needs an organized cloud (Ouster layout) and its metadata.
+
+- **photometric** (`bool`, default ``False``)
+- **photometric_scale** (`float`, default ``0.003``): weight of one photometric residual
+  (filtered intensity unit) relative to one ICP residual (m). On ENWIDE TunnelD the
+  results are flat between ``0.002`` and ``0.01``.
+- **photometric_channel** (`str`, default ``intensity``): point field rendered into the images.
+- **photometric_model.\*:** ``altitudes_deg``, ``pixel_shift_by_row``, ``columns``,
+  ``beam_offset_mm`` and ``cloud_to_lidar_z_m`` from the Ouster metadata.
+- **photometric_image.\*:** line filter kernels, brightness window, static masks, valid range.
+- **photometric_features.\*:** patch size, number of patches, lifetime, NCC threshold.
+
+``config/enwide_os0_photometric.yaml`` is a complete example. Where the intensity images
+carry little texture along the tunnel (a continuous LED strip, bare concrete) the terms
+do not help.
+
+Bump image registration (fork addition)
+---------------------------------------
+
+On open, flat ground a point-to-point match sees a plane and cannot fix the in-plane
+translation. With ``bump_image_registration: true`` the ICP system is replaced by the
+residual of BIEVR-LIO (Pfreundschuh et al., arXiv 2604.14421): every voxel of a second
+map stores the height of its surface above a fitted plane on a fine pixel grid, and each
+scan point is registered against the height at its pixel. Relief of a few centimetres,
+such as grass, then constrains the pose. Photometric terms, when enabled, are added on
+top as before. It is off by default.
+
+- **bump_image_registration** (`bool`, default ``False``)
+- **bump_image_map.voxel_size** (`float`, default ``0.5``), **bump_image_map.pixel_size**
+  (`float`, default ``0.05``): voxel and pixel side length in metres.
+- **bump_image_map.weighted** (`bool`, default ``True``): weight pixel updates by inverse range.
+- **bump_image_map.smooth** (`bool`, default ``True``): Gaussian-smooth the height images.
+- **bump_image_map.normal_tolerance_deg** (`float`, default ``3.0``): reproject a voxel's
+  image when its plane normal turns further than this.
+- **bump_image_map.max_voxels** (`int`, default ``1500000``): least recently updated voxels
+  are dropped beyond this.
+- **bump_image_source_voxel_size** (`float`, default ``0.1``): downsampling of the scan
+  points used for registration.
+- **bump_image_informed_voxels** (`int`, default ``300``): number of map voxels with the
+  most relief whose points are all kept; the other voxels keep one point each.
+- **bump_image_huber_delta** (`float`, default ``0.1``): Huber threshold in metres.
+- **bump_image_max_rotation_correction_deg** (`float`, default ``0.0``): register a scan
+  again without the bump terms when they turn the pose more than this many degrees away
+  from the IMU prediction (``0`` disables). In a circular tunnel the roll about the axis
+  is unobservable, and the bump images slip around it by degrees per scan. A correctly
+  registered scan stays within about 1.6 degrees. ``2.0`` takes GEODE Shield_tunnel9
+  from 441 m to 67 m ATE and leaves a vehicle-mounted urban tunnel unchanged.
+
+On ENWIDE FieldD (grass) with the photometric terms of
+``config/enwide_os0_photometric.yaml`` the ATE drops from 7.2 m to 0.18 m.
 
 Pipeline parameters (Python)
 ----------------------------
@@ -213,13 +305,20 @@ Mode selection
 Topic and frame configuration
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-- **imu_topic**, **lidar_topic**, **base_frame** (required, via CLI or config)
+- **imu_topic**, **lidar_topic**, **base_frame** (via CLI or config, required with ``autodetect:=false``)
 
   The IMU topic, the LiDAR topic, and the base frame of the robot.
+  Autodetected when left unset. See :ref:`autodetection`.
 
 - **imu_frame**, **lidar_frame** (optional)
 
   Override these only if the message ``frame_id`` doesn't match the TF tree.
+  Also autodetected, from the message ``frame_id``.
+
+- **autodetect** (`bool`, default ``true``, CLI only), **autodetect_timeout** (`float`, default ``10.0``, CLI only)
+
+  Fill in the topics and frames above that you left unset, and how long to wait for the data needed to do so (online only).
+  See :ref:`autodetection`.
 
 - **odom_frame** (default ``odom``), **odom_topic** (default ``rko_lio/odom``)
 

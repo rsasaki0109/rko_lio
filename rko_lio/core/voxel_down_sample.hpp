@@ -27,8 +27,14 @@
 #include <sophus/se3.hpp>
 
 namespace rko_lio::core {
-// single cycle voxel downsample, see https://github.com/PRBonn/kiss-icp/pull/347
+/// Voxelize point cloud keeping the original coordinates
 std::vector<Eigen::Vector3d> voxel_down_sample(const std::vector<Eigen::Vector3d>& frame, const double voxel_size);
+
+// Compatibility implementation used by trajectories calibrated before the
+// input-order-preserving sampler was introduced. It keeps the first point in
+// each voxel and emits representatives in std::unordered_map iteration order.
+std::vector<Eigen::Vector3d> voxel_down_sample_legacy(const std::vector<Eigen::Vector3d>& frame,
+                                                      const double voxel_size);
 
 // like voxel_down_sample but output sorted by hash(voxel). used when the output feeds another downsample pass.
 // the spatial hash scatters adjacent voxels far apart, so the next pass's first-write-wins per voxel sees a
@@ -42,12 +48,11 @@ inline Eigen::Vector3i point_to_voxel(const Eigen::Vector3d& point, const double
           static_cast<int>(std::floor(point.y() * inv_voxel_size)),
           static_cast<int>(std::floor(point.z() * inv_voxel_size))};
 }
-} // namespace rko_lio::core
 
-template <>
-struct std::hash<Eigen::Vector3i> {
+struct VoxelHash {
   std::size_t operator()(const Eigen::Vector3i& voxel) const {
     const uint32_t* vec = reinterpret_cast<const uint32_t*>(voxel.data());
     return (vec[0] * 73856093 ^ vec[1] * 19349669 ^ vec[2] * 83492791);
   }
 };
+} // namespace rko_lio::core

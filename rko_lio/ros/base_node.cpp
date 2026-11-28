@@ -23,10 +23,13 @@
  */
 
 #include "base_node.hpp"
+#include "rko_lio/core/imu_acceleration_unit.hpp"
 #include "rko_lio/core/process_timestamps.hpp"
+#include "rko_lio/core/voxel_down_sample.hpp"
 #include "rko_lio/ros/utils/utils.hpp"
 // other
 #include <algorithm>
+#include <iomanip>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -38,39 +41,8 @@
 namespace {
 using namespace std::literals;
 
-// ============================================================================
-// [v0.8 Phase 1, diagnostic-only] anisotropic nav_msgs/Odometry.pose.covariance
-// fill, derived from LIO::State::icp_diagnostics (rko_lio/core/util.hpp).
-//
-// This does not change odom_msg.pose.pose or odom_msg.twist.twist in any way
-// -- those are still set exactly as before (see BaseNode::publish_odometry
-// below). Only the covariance field, which upstream leaves at its
-// message-default (all zeros), is filled here.
-//
-// Scale rationale: at a Gauss-Newton optimum, the accumulated Hessian `H`
-// (already averaged over correspondences by build_icp_linear_system, see
-// lio.cpp) is the standard asymptotic information matrix of the ICP solve;
-// its inverse is the corresponding pose-covariance approximation -- the same
-// H <-> information-matrix relationship Zhang & Singh ("On Degeneracy of
-// Optimization-based State Estimation Problems", ICRA 2016) use to define
-// per-direction degeneracy. `H`'s eigenvectors/eigenvalues are reused
-// directly from LocalizabilitySummary (already computed once in core, not
-// recomputed here) to build Cov = V * diag(1/lambda) * V^T.
-//
-// Near-exactly-degenerate directions (eigenvalue ~ 0) would blow up to +inf
-// under a literal inverse; each eigenvalue is floored at
-// max(kMinEigenvalueFloor, kRelativeEigenvalueFloor * lambda_max) before
-// inverting, so the reported covariance stays finite while still reporting a
-// very large (i.e. "not informative") uncertainty along that direction,
-// rather than a numerically meaningless inf/nan on the wire.
-constexpr double kMinEigenvalueFloor = 1e-9;
-constexpr double kRelativeEigenvalueFloor = 1e-6;
-// Fallback diagonal covariance (m^2 on the translation block, rad^2 on the
-// rotation block) used when no ICP solve happened for this scan (first
-// frame, a dropped scan, or a kidnap-recovery/local-reset scan): "no
-// information available", deliberately not "perfectly known" (which a
-// covariance of all zeros would imply to a consumer such as robot_localization).
-constexpr double kNoDiagnosticsFallbackVariance = 1e6;
+// The odometry pose covariance (driver::pose_covariance_from_state) lives in
+// rko_lio/driver/offline_driver.cpp, shared with the ROS-free driver.
 
 Sophus::SE3d desired_base_pose_from_monocular_relative(const Sophus::SE3d& world_T_previous_base,
                                                        const Sophus::SE3d& world_T_predicted_current_base,
@@ -87,34 +59,6 @@ Sophus::SE3d desired_base_pose_from_monocular_relative(const Sophus::SE3d& world
   return world_T_previous_camera * measured_current_T_previous_camera.inverse() * base_T_camera.inverse();
 }
 
-std::array<double, 36> pose_covariance_from_state(const rko_lio::core::State& state) {
-  std::array<double, 36> covariance{}; // zero-initialized
-  if (!state.icp_diagnostics.has_value()) {
-    for (int i = 0; i < 6; ++i) {
-      covariance[static_cast<size_t>(i * 6 + i)] = kNoDiagnosticsFallbackVariance;
-    }
-    return covariance;
-  }
-  const rko_lio::core::LocalizabilitySummary& localizability = state.icp_diagnostics->localizability;
-  const double lambda_max = localizability.eigenvalues.maxCoeff();
-  const double eigenvalue_floor = std::max(kMinEigenvalueFloor, kRelativeEigenvalueFloor * lambda_max);
-  Eigen::Vector6d inv_eigenvalues;
-  for (int i = 0; i < 6; ++i) {
-    inv_eigenvalues(i) = 1.0 / std::max(localizability.eigenvalues(i), eigenvalue_floor);
-  }
-  // Sophus::SE3d's se(3) tangent order (translation rho, then rotation phi) matches
-  // geometry_msgs/PoseWithCovariance's documented covariance order ([x, y, z, rot x, rot y,
-  // rot z]) exactly, so no axis permutation is needed between H's ordering and the wire
-  // covariance.
-  const Eigen::Matrix6d cov =
-      localizability.eigenvectors * inv_eigenvalues.asDiagonal() * localizability.eigenvectors.transpose();
-  for (int row = 0; row < 6; ++row) {
-    for (int col = 0; col < 6; ++col) {
-      covariance[static_cast<size_t>(row * 6 + col)] = cov(row, col);
-    }
-  }
-  return covariance;
-}
 } // namespace
 
 namespace rko_lio::core {
@@ -156,11 +100,14 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["max_expected_jerk"] = nlohmann_json_t.max_expected_jerk;
   nlohmann_json_j["double_downsample"] = nlohmann_json_t.double_downsample;
   nlohmann_json_j["icp_keypoint_voxel_multiplier"] = nlohmann_json_t.icp_keypoint_voxel_multiplier;
+  nlohmann_json_j["min_icp_keypoints"] = nlohmann_json_t.min_icp_keypoints;
+  nlohmann_json_j["keypoint_shortfall_voxel_multiplier"] = nlohmann_json_t.keypoint_shortfall_voxel_multiplier;
   nlohmann_json_j["min_beta"] = nlohmann_json_t.min_beta;
   nlohmann_json_j["degeneracy_aware_solve"] = nlohmann_json_t.degeneracy_aware_solve;
   nlohmann_json_j["degeneracy_well_conditioned_ratio"] = nlohmann_json_t.degeneracy_well_conditioned_ratio;
   nlohmann_json_j["degeneracy_multiplicity_relative_gap"] = nlohmann_json_t.degeneracy_multiplicity_relative_gap;
   nlohmann_json_j["degeneracy_prior_weight"] = nlohmann_json_t.degeneracy_prior_weight;
+  nlohmann_json_j["degeneracy_translation_only"] = nlohmann_json_t.degeneracy_translation_only;
   nlohmann_json_j["degeneracy_persistence_gate"] = nlohmann_json_t.degeneracy_persistence_gate;
   nlohmann_json_j["degeneracy_persistence_min_scans"] = nlohmann_json_t.degeneracy_persistence_min_scans;
   nlohmann_json_j["degeneracy_persistence_tracking_ratio"] = nlohmann_json_t.degeneracy_persistence_tracking_ratio;
@@ -197,9 +144,12 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
       nlohmann_json_t.gravity_alignment_max_magnitude_deviation;
   nlohmann_json_j["gravity_alignment_max_plausible_tilt_rad"] = nlohmann_json_t.gravity_alignment_max_plausible_tilt_rad;
   nlohmann_json_j["gravity_alignment_max_yaw_rate_rad_s"] = nlohmann_json_t.gravity_alignment_max_yaw_rate_rad_s;
+  nlohmann_json_j["gravity_alignment_relevel_map"] = nlohmann_json_t.gravity_alignment_relevel_map;
+  nlohmann_json_j["gravity_alignment_relevel_min_tilt_rad"] = nlohmann_json_t.gravity_alignment_relevel_min_tilt_rad;
   nlohmann_json_j["localizability_weighting"] = nlohmann_json_t.localizability_weighting;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
   nlohmann_json_j["localizability_min_step_m"] = nlohmann_json_t.localizability_min_step_m;
+  nlohmann_json_j["localizability_normal_only"] = nlohmann_json_t.localizability_normal_only;
   nlohmann_json_j["kinematic_velocity_gate"] = nlohmann_json_t.kinematic_velocity_gate;
   nlohmann_json_j["kinematic_gate_accel_margin"] = nlohmann_json_t.kinematic_gate_accel_margin;
   nlohmann_json_j["kinematic_gate_min_speed"] = nlohmann_json_t.kinematic_gate_min_speed;
@@ -283,6 +233,21 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["relocalization_pose_stride"] = nlohmann_json_t.relocalization_pose_stride;
   nlohmann_json_j["relocalization_min_pose_separation"] = nlohmann_json_t.relocalization_min_pose_separation;
   nlohmann_json_j["relocalization_max_iterations"] = nlohmann_json_t.relocalization_max_iterations;
+  nlohmann_json_j["legacy_voxel_downsample"] = nlohmann_json_t.legacy_voxel_downsample;
+  nlohmann_json_j["samplewise_gyro_deskew"] = nlohmann_json_t.samplewise_gyro_deskew;
+  nlohmann_json_j["start_standstill_radius"] = nlohmann_json_t.start_standstill_radius;
+  nlohmann_json_j["start_standstill_max_accel_std"] = nlohmann_json_t.start_standstill_max_accel_std;
+  nlohmann_json_j["start_standstill_hold"] = nlohmann_json_t.start_standstill_hold;
+  nlohmann_json_j["start_standstill_max_gyro_rad_s"] = nlohmann_json_t.start_standstill_max_gyro_rad_s;
+  nlohmann_json_j["start_standstill_max_sec"] = nlohmann_json_t.start_standstill_max_sec;
+  nlohmann_json_j["start_standstill_bias"] = nlohmann_json_t.start_standstill_bias;
+  nlohmann_json_j["start_standstill_hold_radius"] = nlohmann_json_t.start_standstill_hold_radius;
+  nlohmann_json_j["start_standstill_moving_start_only"] = nlohmann_json_t.start_standstill_moving_start_only;
+  nlohmann_json_j["close_scene_max_median_range"] = nlohmann_json_t.close_scene_max_median_range;
+  nlohmann_json_j["close_scene_max_correspondence_distance"] = nlohmann_json_t.close_scene_max_correspondence_distance;
+  nlohmann_json_j["close_scene_localizability_boost"] = nlohmann_json_t.close_scene_localizability_boost;
+  nlohmann_json_j["close_scene_localizability_normal_only"] = nlohmann_json_t.close_scene_localizability_normal_only;
+  nlohmann_json_j["close_scene_min_inlier_fraction"] = nlohmann_json_t.close_scene_min_inlier_fraction;
 }
 template <typename BasicJsonType,
          nlohmann::detail::enable_if_t<nlohmann::detail::is_basic_json<BasicJsonType>::value, int> = 0>
@@ -300,12 +265,16 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("max_expected_jerk").get_to(nlohmann_json_t.max_expected_jerk);
   nlohmann_json_j.at("double_downsample").get_to(nlohmann_json_t.double_downsample);
   nlohmann_json_j.at("icp_keypoint_voxel_multiplier").get_to(nlohmann_json_t.icp_keypoint_voxel_multiplier);
+  nlohmann_json_j.at("min_icp_keypoints").get_to(nlohmann_json_t.min_icp_keypoints);
+  nlohmann_json_t.keypoint_shortfall_voxel_multiplier = nlohmann_json_j.value(
+      "keypoint_shortfall_voxel_multiplier", nlohmann_json_t.keypoint_shortfall_voxel_multiplier);
   nlohmann_json_j.at("min_beta").get_to(nlohmann_json_t.min_beta);
   nlohmann_json_j.at("degeneracy_aware_solve").get_to(nlohmann_json_t.degeneracy_aware_solve);
   nlohmann_json_j.at("degeneracy_well_conditioned_ratio").get_to(nlohmann_json_t.degeneracy_well_conditioned_ratio);
   nlohmann_json_j.at("degeneracy_multiplicity_relative_gap")
       .get_to(nlohmann_json_t.degeneracy_multiplicity_relative_gap);
   nlohmann_json_j.at("degeneracy_prior_weight").get_to(nlohmann_json_t.degeneracy_prior_weight);
+  nlohmann_json_j.at("degeneracy_translation_only").get_to(nlohmann_json_t.degeneracy_translation_only);
   nlohmann_json_j.at("degeneracy_persistence_gate").get_to(nlohmann_json_t.degeneracy_persistence_gate);
   nlohmann_json_j.at("degeneracy_persistence_min_scans").get_to(nlohmann_json_t.degeneracy_persistence_min_scans);
   nlohmann_json_j.at("degeneracy_persistence_tracking_ratio")
@@ -351,9 +320,13 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
       .get_to(nlohmann_json_t.gravity_alignment_max_plausible_tilt_rad);
   nlohmann_json_j.at("gravity_alignment_max_yaw_rate_rad_s")
       .get_to(nlohmann_json_t.gravity_alignment_max_yaw_rate_rad_s);
+  nlohmann_json_j.at("gravity_alignment_relevel_map").get_to(nlohmann_json_t.gravity_alignment_relevel_map);
+  nlohmann_json_j.at("gravity_alignment_relevel_min_tilt_rad")
+      .get_to(nlohmann_json_t.gravity_alignment_relevel_min_tilt_rad);
   nlohmann_json_j.at("localizability_weighting").get_to(nlohmann_json_t.localizability_weighting);
   nlohmann_json_j.at("localizability_boost").get_to(nlohmann_json_t.localizability_boost);
   nlohmann_json_j.at("localizability_min_step_m").get_to(nlohmann_json_t.localizability_min_step_m);
+  nlohmann_json_j.at("localizability_normal_only").get_to(nlohmann_json_t.localizability_normal_only);
   nlohmann_json_j.at("kinematic_velocity_gate").get_to(nlohmann_json_t.kinematic_velocity_gate);
   nlohmann_json_j.at("kinematic_gate_accel_margin").get_to(nlohmann_json_t.kinematic_gate_accel_margin);
   nlohmann_json_j.at("kinematic_gate_min_speed").get_to(nlohmann_json_t.kinematic_gate_min_speed);
@@ -442,6 +415,36 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("relocalization_pose_stride").get_to(nlohmann_json_t.relocalization_pose_stride);
   nlohmann_json_j.at("relocalization_min_pose_separation").get_to(nlohmann_json_t.relocalization_min_pose_separation);
   nlohmann_json_j.at("relocalization_max_iterations").get_to(nlohmann_json_t.relocalization_max_iterations);
+  nlohmann_json_t.legacy_voxel_downsample =
+      nlohmann_json_j.value("legacy_voxel_downsample", nlohmann_json_t.legacy_voxel_downsample);
+  nlohmann_json_t.samplewise_gyro_deskew =
+      nlohmann_json_j.value("samplewise_gyro_deskew", nlohmann_json_t.samplewise_gyro_deskew);
+  nlohmann_json_t.start_standstill_radius =
+      nlohmann_json_j.value("start_standstill_radius", nlohmann_json_t.start_standstill_radius);
+  nlohmann_json_t.start_standstill_max_accel_std =
+      nlohmann_json_j.value("start_standstill_max_accel_std", nlohmann_json_t.start_standstill_max_accel_std);
+  nlohmann_json_t.start_standstill_hold =
+      nlohmann_json_j.value("start_standstill_hold", nlohmann_json_t.start_standstill_hold);
+  nlohmann_json_t.start_standstill_max_gyro_rad_s =
+      nlohmann_json_j.value("start_standstill_max_gyro_rad_s", nlohmann_json_t.start_standstill_max_gyro_rad_s);
+  nlohmann_json_t.start_standstill_max_sec =
+      nlohmann_json_j.value("start_standstill_max_sec", nlohmann_json_t.start_standstill_max_sec);
+  nlohmann_json_t.start_standstill_bias =
+      nlohmann_json_j.value("start_standstill_bias", nlohmann_json_t.start_standstill_bias);
+  nlohmann_json_t.start_standstill_hold_radius =
+      nlohmann_json_j.value("start_standstill_hold_radius", nlohmann_json_t.start_standstill_hold_radius);
+  nlohmann_json_t.start_standstill_moving_start_only = nlohmann_json_j.value(
+      "start_standstill_moving_start_only", nlohmann_json_t.start_standstill_moving_start_only);
+  nlohmann_json_t.close_scene_max_median_range =
+      nlohmann_json_j.value("close_scene_max_median_range", nlohmann_json_t.close_scene_max_median_range);
+  nlohmann_json_t.close_scene_max_correspondence_distance = nlohmann_json_j.value(
+      "close_scene_max_correspondence_distance", nlohmann_json_t.close_scene_max_correspondence_distance);
+  nlohmann_json_t.close_scene_localizability_boost =
+      nlohmann_json_j.value("close_scene_localizability_boost", nlohmann_json_t.close_scene_localizability_boost);
+  nlohmann_json_t.close_scene_localizability_normal_only = nlohmann_json_j.value(
+      "close_scene_localizability_normal_only", nlohmann_json_t.close_scene_localizability_normal_only);
+  nlohmann_json_t.close_scene_min_inlier_fraction =
+      nlohmann_json_j.value("close_scene_min_inlier_fraction", nlohmann_json_t.close_scene_min_inlier_fraction);
 }
 } // namespace rko_lio::core
 
@@ -455,20 +458,88 @@ core::ImuControl imu_msg_to_imu_data(const sensor_msgs::msg::Imu& imu_msg) {
   return imu_data;
 }
 
+core::ImuControl BaseNode::imu_data_in_mps2(const sensor_msgs::msg::Imu& imu_msg) {
+  core::ImuControl imu_data = imu_msg_to_imu_data(imu_msg);
+  if (!(imu_acceleration_scale > 0.0)) {
+    imu_acceleration_scale = core::acceleration_scale(imu_acceleration_unit, imu_data.acceleration.norm());
+    RCLCPP_INFO(node->get_logger(), "IMU acceleration unit %s: first sample |a| = %.3f, scaling by %.5f",
+                imu_acceleration_unit.c_str(), imu_data.acceleration.norm(), imu_acceleration_scale);
+  }
+  imu_data.acceleration *= imu_acceleration_scale;
+  return imu_data;
+}
+
+namespace {
+// rclcpp parameters behind the ROS-free driver::Parameters interface: each read declares the
+// parameter on the node, exactly as the node's constructor did before declare_driver_config.
+class RosParameters : public driver::Parameters {
+public:
+  explicit RosParameters(rclcpp::Node& node) : node_(node) {}
+  bool get_bool(const std::string& name, bool default_value) override {
+    return node_.declare_parameter<bool>(name, default_value);
+  }
+  int64_t get_int(const std::string& name, int64_t default_value) override {
+    return node_.declare_parameter<int64_t>(name, default_value);
+  }
+  double get_double(const std::string& name, double default_value) override {
+    return node_.declare_parameter<double>(name, default_value);
+  }
+  std::string get_string(const std::string& name, const std::string& default_value) override {
+    return node_.declare_parameter<std::string>(name, default_value);
+  }
+  std::vector<double> get_double_array(const std::string& name, const std::vector<double>& default_value) override {
+    return node_.declare_parameter<std::vector<double>>(name, default_value);
+  }
+  std::vector<int64_t> get_int_array(const std::string& name, const std::vector<int64_t>& default_value) override {
+    return node_.declare_parameter<std::vector<int64_t>>(name, default_value);
+  }
+  std::string get_required_string(const std::string& name) override {
+    return node_.declare_parameter<std::string>(name);
+  }
+  void info(const std::string& message) override { RCLCPP_INFO_STREAM(node_.get_logger(), message); }
+  void warn(const std::string& message) override { RCLCPP_WARN_STREAM(node_.get_logger(), message); }
+
+private:
+  rclcpp::Node& node_;
+};
+} // namespace
+
 BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& options) {
   node = rclcpp::Node::make_shared(node_name, options);
-  imu_topic = node->declare_parameter<std::string>("imu_topic");     // required
-  lidar_topic = node->declare_parameter<std::string>("lidar_topic"); // required
-  base_frame = node->declare_parameter<std::string>("base_frame");   // required
-  imu_frame = node->declare_parameter<std::string>("imu_frame", imu_frame);
-  lidar_frame = node->declare_parameter<std::string>("lidar_frame", lidar_frame);
-  odom_frame = node->declare_parameter<std::string>("odom_frame", odom_frame);
-  odom_topic = node->declare_parameter<std::string>("odom_topic", odom_topic);
+  RosParameters params(*node);
+  const driver::DriverConfig config = driver::declare_driver_config(params);
+  imu_topic = config.imu_topic;
+  lidar_topic = config.lidar_topic;
+  base_frame = config.base_frame;
+  imu_frame = config.imu_frame;
+  lidar_frame = config.lidar_frame;
+  odom_frame = config.odom_frame;
+  odom_topic = config.odom_topic;
+  invert_odom_tf = config.invert_odom_tf;
+  publish_lidar_acceleration = config.publish_lidar_acceleration;
+  imu_acceleration_unit = config.imu_acceleration_unit;
+  publish_deskewed_scan = config.publish_deskewed_scan;
+  deskewed_scan_topic = config.deskewed_scan_topic;
+  deskewed_scan_voxel_size = config.deskewed_scan_voxel_size;
+  publish_local_map = config.publish_local_map;
+  map_topic = config.map_topic;
+  publish_map_after = config.publish_map_after;
+  photometric_channel = config.photometric_channel;
+  direct_visual_frontend = config.direct_visual_frontend;
+  direct_visual_require_previous_weak_direction = config.direct_visual_require_previous_weak_direction;
+  radar_topic = config.radar_topic;
+  radar_ego_velocity_config = config.radar_ego_velocity_config;
+  radar_velocity_scale = config.radar_velocity_scale;
+  radar_sigma_forward_mps = config.radar_sigma_forward_mps;
+  radar_sigma_lateral_mps = config.radar_sigma_lateral_mps;
+  radar_sigma_vertical_mps = config.radar_sigma_vertical_mps;
+  timestamp_proc_config = config.timestamp_proc_config;
+  dump_results = config.dump_results;
+  results_dir = config.results_dir;
+  run_name = config.run_name;
 
   // tf
-  invert_odom_tf = node->declare_parameter<bool>("invert_odom_tf", invert_odom_tf);
   tf_buffer = std::make_shared<tf2_ros::Buffer>(node->get_clock());
-  tf_listener = std::make_shared<tf2_ros::TransformListener>(*tf_buffer);
   tf_broadcaster = std::make_unique<tf2_ros::TransformBroadcaster>(*node);
 
   // publishing
@@ -479,384 +550,39 @@ BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& opti
   const rclcpp::QoS publisher_qos(
       rclcpp::SystemDefaultsQoS().keep_last(static_cast<std::size_t>(publisher_queue_depth)).durability_volatile());
   odom_publisher = node->create_publisher<nav_msgs::msg::Odometry>(odom_topic, publisher_qos);
-
-  publish_lidar_acceleration = node->declare_parameter<bool>("publish_lidar_acceleration", publish_lidar_acceleration);
   if (publish_lidar_acceleration) {
     lidar_accel_publisher =
         node->create_publisher<geometry_msgs::msg::AccelStamped>("rko_lio/lidar_acceleration", publisher_qos);
   }
-
-  publish_deskewed_scan = node->declare_parameter<bool>("publish_deskewed_scan", publish_deskewed_scan);
   if (publish_deskewed_scan) {
-    deskewed_scan_topic = node->declare_parameter<std::string>("deskewed_scan_topic", deskewed_scan_topic);
     frame_publisher = node->create_publisher<sensor_msgs::msg::PointCloud2>(deskewed_scan_topic, publisher_qos);
   }
-
-  publish_local_map = node->declare_parameter<bool>("publish_local_map", publish_local_map);
   if (publish_local_map) {
-    map_topic = node->declare_parameter<std::string>("map_topic", map_topic);
-    const double publish_map_after_seconds =
-        node->declare_parameter<double>("publish_map_after", core::to_seconds(publish_map_after));
-    publish_map_after = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::duration<double>(publish_map_after_seconds));
     map_publisher = node->create_publisher<sensor_msgs::msg::PointCloud2>(map_topic, publisher_qos);
     map_publish_thead = std::jthread([this]() { publish_map_loop(); });
   }
 
-  // lio params
-  core::LIO::Config lio_config{};
-  lio_config.deskew = node->declare_parameter<bool>("deskew", lio_config.deskew);
-  lio_config.max_iterations =
-      static_cast<size_t>(node->declare_parameter<int>("max_iterations", static_cast<int>(lio_config.max_iterations)));
-  lio_config.voxel_size = node->declare_parameter<double>("voxel_size", lio_config.voxel_size);
-  lio_config.max_points_per_voxel =
-      static_cast<int>(node->declare_parameter<int>("max_points_per_voxel", lio_config.max_points_per_voxel));
-  lio_config.max_range = node->declare_parameter<double>("max_range", lio_config.max_range);
-  lio_config.min_range = node->declare_parameter<double>("min_range", lio_config.min_range);
-  lio_config.convergence_criterion =
-      node->declare_parameter<double>("convergence_criterion", lio_config.convergence_criterion);
-  lio_config.max_correspondence_distance =
-      node->declare_parameter<double>("max_correspondence_distance", lio_config.max_correspondence_distance);
-  lio_config.max_num_threads =
-      static_cast<int>(node->declare_parameter<int>("max_num_threads", lio_config.max_num_threads));
-  lio_config.initialization_phase =
-      node->declare_parameter<bool>("initialization_phase", lio_config.initialization_phase);
-  lio_config.max_expected_jerk = node->declare_parameter<double>("max_expected_jerk", lio_config.max_expected_jerk);
-  lio_config.double_downsample = node->declare_parameter<bool>("double_downsample", lio_config.double_downsample);
-  lio_config.min_beta = node->declare_parameter<double>("min_beta", lio_config.min_beta);
-  lio_config.icp_keypoint_voxel_multiplier =
-      node->declare_parameter<double>("icp_keypoint_voxel_multiplier", lio_config.icp_keypoint_voxel_multiplier);
+  lio = std::make_unique<core::LIO>(config.lio);
 
-  // ---- degeneracy-aware ICP solve (fork addition; default-off) ----
-  lio_config.degeneracy_aware_solve =
-      node->declare_parameter<bool>("degeneracy_aware_solve", lio_config.degeneracy_aware_solve);
-  lio_config.degeneracy_well_conditioned_ratio = node->declare_parameter<double>(
-      "degeneracy_well_conditioned_ratio", lio_config.degeneracy_well_conditioned_ratio);
-  lio_config.degeneracy_multiplicity_relative_gap = node->declare_parameter<double>(
-      "degeneracy_multiplicity_relative_gap", lio_config.degeneracy_multiplicity_relative_gap);
-  lio_config.degeneracy_prior_weight =
-      node->declare_parameter<double>("degeneracy_prior_weight", lio_config.degeneracy_prior_weight);
-  lio_config.degeneracy_persistence_gate =
-      node->declare_parameter<bool>("degeneracy_persistence_gate", lio_config.degeneracy_persistence_gate);
-  const auto degeneracy_persistence_min_scans = node->declare_parameter<int>(
-      "degeneracy_persistence_min_scans", static_cast<int>(lio_config.degeneracy_persistence_min_scans));
-  lio_config.degeneracy_persistence_min_scans =
-      static_cast<size_t>(degeneracy_persistence_min_scans > 0 ? degeneracy_persistence_min_scans : 1);
-  lio_config.degeneracy_persistence_tracking_ratio = node->declare_parameter<double>(
-      "degeneracy_persistence_tracking_ratio", lio_config.degeneracy_persistence_tracking_ratio);
-  lio_config.degeneracy_persistence_min_absolute_cosine = node->declare_parameter<double>(
-      "degeneracy_persistence_min_absolute_cosine", lio_config.degeneracy_persistence_min_absolute_cosine);
-  lio_config.degeneracy_persistence_min_translation_fraction = node->declare_parameter<double>(
-      "degeneracy_persistence_min_translation_fraction", lio_config.degeneracy_persistence_min_translation_fraction);
-  lio_config.degeneracy_adaptive_iteration_budget = node->declare_parameter<bool>(
-      "degeneracy_adaptive_iteration_budget", lio_config.degeneracy_adaptive_iteration_budget);
-  const auto degeneracy_adaptive_max_iterations = node->declare_parameter<int>(
-      "degeneracy_adaptive_max_iterations", static_cast<int>(lio_config.degeneracy_adaptive_max_iterations));
-  lio_config.degeneracy_adaptive_max_iterations =
-      static_cast<size_t>(degeneracy_adaptive_max_iterations > 0 ? degeneracy_adaptive_max_iterations : 1);
-  lio_config.degeneracy_adaptive_iteration_ratio = node->declare_parameter<double>(
-      "degeneracy_adaptive_iteration_ratio", lio_config.degeneracy_adaptive_iteration_ratio);
-  const auto degeneracy_adaptive_hold_scans = node->declare_parameter<int>(
-      "degeneracy_adaptive_hold_scans", static_cast<int>(lio_config.degeneracy_adaptive_hold_scans));
-  lio_config.degeneracy_adaptive_hold_scans =
-      static_cast<size_t>(degeneracy_adaptive_hold_scans > 0 ? degeneracy_adaptive_hold_scans : 1);
-  lio_config.degeneracy_multiscan_observability_gate = node->declare_parameter<bool>(
-      "degeneracy_multiscan_observability_gate", lio_config.degeneracy_multiscan_observability_gate);
-  const auto degeneracy_observability_window_scans = node->declare_parameter<int>(
-      "degeneracy_observability_window_scans", static_cast<int>(lio_config.degeneracy_observability_window_scans));
-  lio_config.degeneracy_observability_window_scans =
-      static_cast<size_t>(degeneracy_observability_window_scans > 0 ? degeneracy_observability_window_scans : 1);
-  const auto degeneracy_observability_min_scans = node->declare_parameter<int>(
-      "degeneracy_observability_min_scans", static_cast<int>(lio_config.degeneracy_observability_min_scans));
-  lio_config.degeneracy_observability_min_scans =
-      static_cast<size_t>(degeneracy_observability_min_scans > 0 ? degeneracy_observability_min_scans : 1);
-  lio_config.degeneracy_observability_max_directional_ratio = node->declare_parameter<double>(
-      "degeneracy_observability_max_directional_ratio", lio_config.degeneracy_observability_max_directional_ratio);
-
-  // ---- selective visual fusion (fork addition; default-off) ----
-  lio_config.visual_fusion.enabled =
-      node->declare_parameter<bool>("selective_visual_fusion", lio_config.visual_fusion.enabled);
-  const auto visual_min_tracks =
-      node->declare_parameter<int>("visual_min_tracks", static_cast<int>(lio_config.visual_fusion.min_tracks));
-  lio_config.visual_fusion.min_tracks = static_cast<std::size_t>(visual_min_tracks > 0 ? visual_min_tracks : 1);
-  const auto visual_min_inliers =
-      node->declare_parameter<int>("visual_min_inliers", static_cast<int>(lio_config.visual_fusion.min_inliers));
-  lio_config.visual_fusion.min_inliers = static_cast<std::size_t>(visual_min_inliers > 0 ? visual_min_inliers : 1);
-  lio_config.visual_fusion.min_inlier_ratio =
-      node->declare_parameter<double>("visual_min_inlier_ratio", lio_config.visual_fusion.min_inlier_ratio);
-  lio_config.visual_fusion.max_rotation_error_deg = node->declare_parameter<double>(
-      "visual_max_rotation_error_deg", lio_config.visual_fusion.max_rotation_error_deg);
-  lio_config.visual_fusion.min_translation_cosine = node->declare_parameter<double>(
-      "visual_min_translation_cosine", lio_config.visual_fusion.min_translation_cosine);
-  lio_config.visual_fusion.min_baseline_m =
-      node->declare_parameter<double>("visual_min_baseline_m", lio_config.visual_fusion.min_baseline_m);
-  lio_config.visual_fusion.max_baseline_m =
-      node->declare_parameter<double>("visual_max_baseline_m", lio_config.visual_fusion.max_baseline_m);
-  lio_config.visual_fusion.weak_information_ratio = node->declare_parameter<double>(
-      "visual_weak_information_ratio", lio_config.visual_fusion.weak_information_ratio);
-  lio_config.visual_fusion.relative_information_weight = node->declare_parameter<double>(
-      "visual_relative_information_weight", lio_config.visual_fusion.relative_information_weight);
-  lio_config.visual_fusion.min_visual_directional_information_ratio =
-      node->declare_parameter<double>("visual_min_directional_information_ratio",
-                                      lio_config.visual_fusion.min_visual_directional_information_ratio);
-  const auto visual_max_weak_directions = node->declare_parameter<int>(
-      "visual_max_weak_directions", static_cast<int>(lio_config.visual_fusion.max_weak_directions));
-  lio_config.visual_fusion.max_weak_directions =
-      static_cast<std::size_t>(visual_max_weak_directions > 0 ? visual_max_weak_directions : 0);
-  lio_config.visual_fusion.max_translation_update_m = node->declare_parameter<double>(
-      "visual_max_translation_update_m", lio_config.visual_fusion.max_translation_update_m);
-  lio_config.visual_fusion.max_rotation_update_rad = node->declare_parameter<double>(
-      "visual_max_rotation_update_rad", lio_config.visual_fusion.max_rotation_update_rad);
-  lio_config.visual_prior_max_time_offset_sec = node->declare_parameter<double>(
-      "visual_prior_max_time_offset_sec", lio_config.visual_prior_max_time_offset_sec);
-
-  // ---- radar ego-velocity fusion (fork addition; default-off) ----
-  lio_config.radar_velocity_fusion =
-      node->declare_parameter<bool>("radar_velocity_fusion", lio_config.radar_velocity_fusion);
-  lio_config.radar_prior_max_time_offset_sec =
-      node->declare_parameter<double>("radar_prior_max_time_offset_sec", lio_config.radar_prior_max_time_offset_sec);
-  lio_config.radar_min_speed = node->declare_parameter<double>("radar_min_speed", lio_config.radar_min_speed);
-  lio_config.radar_disagreement_gate =
-      node->declare_parameter<bool>("radar_disagreement_gate", lio_config.radar_disagreement_gate);
-  lio_config.radar_disagreement_min_mps =
-      node->declare_parameter<double>("radar_disagreement_min_mps", lio_config.radar_disagreement_min_mps);
-  const auto radar_disagreement_min_scans = node->declare_parameter<int>(
-      "radar_disagreement_min_scans", static_cast<int>(lio_config.radar_disagreement_min_scans));
-  lio_config.radar_disagreement_min_scans =
-      static_cast<size_t>(radar_disagreement_min_scans > 0 ? radar_disagreement_min_scans : 1);
-  lio_config.radar_disagreement_weight =
-      node->declare_parameter<double>("radar_disagreement_weight", lio_config.radar_disagreement_weight);
-  lio_config.radar_velocity_continuous_fusion = node->declare_parameter<bool>(
-      "radar_velocity_continuous_fusion", lio_config.radar_velocity_continuous_fusion);
-  lio_config.radar_fusion_icp_information_scale = node->declare_parameter<double>(
-      "radar_fusion_icp_information_scale", lio_config.radar_fusion_icp_information_scale);
-
-  // ---- sliding-window absolute gravity alignment (fork addition; default-off) ----
-  lio_config.gravity_window_alignment =
-      node->declare_parameter<bool>("gravity_window_alignment", lio_config.gravity_window_alignment);
-  lio_config.gravity_window_sec = node->declare_parameter<double>("gravity_window_sec", lio_config.gravity_window_sec);
-  lio_config.gravity_alignment_gain =
-      node->declare_parameter<double>("gravity_alignment_gain", lio_config.gravity_alignment_gain);
-  lio_config.gravity_alignment_max_correction_rad = node->declare_parameter<double>(
-      "gravity_alignment_max_correction_rad", lio_config.gravity_alignment_max_correction_rad);
-  lio_config.gravity_alignment_max_magnitude_deviation = node->declare_parameter<double>(
-      "gravity_alignment_max_magnitude_deviation", lio_config.gravity_alignment_max_magnitude_deviation);
-  lio_config.gravity_alignment_max_plausible_tilt_rad = node->declare_parameter<double>(
-      "gravity_alignment_max_plausible_tilt_rad", lio_config.gravity_alignment_max_plausible_tilt_rad);
-  lio_config.gravity_alignment_max_yaw_rate_rad_s = node->declare_parameter<double>(
-      "gravity_alignment_max_yaw_rate_rad_s", lio_config.gravity_alignment_max_yaw_rate_rad_s);
-
-  // ---- localizability-aware ICP weighting (fork addition; default-off) ----
-  lio_config.localizability_weighting =
-      node->declare_parameter<bool>("localizability_weighting", lio_config.localizability_weighting);
-  lio_config.localizability_boost =
-      node->declare_parameter<double>("localizability_boost", lio_config.localizability_boost);
-  lio_config.localizability_min_step_m =
-      node->declare_parameter<double>("localizability_min_step_m", lio_config.localizability_min_step_m);
-
-  // ---- accelerometer-consistency velocity gate (fork addition; default-off) ----
-  lio_config.kinematic_velocity_gate =
-      node->declare_parameter<bool>("kinematic_velocity_gate", lio_config.kinematic_velocity_gate);
-  lio_config.kinematic_gate_accel_margin =
-      node->declare_parameter<double>("kinematic_gate_accel_margin", lio_config.kinematic_gate_accel_margin);
-  lio_config.kinematic_gate_min_speed =
-      node->declare_parameter<double>("kinematic_gate_min_speed", lio_config.kinematic_gate_min_speed);
-  lio_config.kinematic_gate_weight =
-      node->declare_parameter<double>("kinematic_gate_weight", lio_config.kinematic_gate_weight);
-  lio_config.kinematic_gate_skip_map_update =
-      node->declare_parameter<bool>("kinematic_gate_skip_map_update", lio_config.kinematic_gate_skip_map_update);
-
-  // ---- anchor-decayed inertial velocity blend (fork addition; default-off) ----
-  lio_config.kinematic_velocity_blend =
-      node->declare_parameter<bool>("kinematic_velocity_blend", lio_config.kinematic_velocity_blend);
-  lio_config.kinematic_blend_icp_information_scale = node->declare_parameter<double>(
-      "kinematic_blend_icp_information_scale", lio_config.kinematic_blend_icp_information_scale);
-  lio_config.kinematic_blend_propagation_information_scale = node->declare_parameter<double>(
-      "kinematic_blend_propagation_information_scale", lio_config.kinematic_blend_propagation_information_scale);
-  lio_config.kinematic_blend_decay_time_sec = node->declare_parameter<double>(
-      "kinematic_blend_decay_time_sec", lio_config.kinematic_blend_decay_time_sec);
-  lio_config.kinematic_blend_anchor_agreement_mps = node->declare_parameter<double>(
-      "kinematic_blend_anchor_agreement_mps", lio_config.kinematic_blend_anchor_agreement_mps);
-  lio_config.kinematic_blend_max_icp_innovation_mps = node->declare_parameter<double>(
-      "kinematic_blend_max_icp_innovation_mps", lio_config.kinematic_blend_max_icp_innovation_mps);
-  lio_config.kinematic_blend_max_propagated_speed_mps = node->declare_parameter<double>(
-      "kinematic_blend_max_propagated_speed_mps", lio_config.kinematic_blend_max_propagated_speed_mps);
-  lio_config.kinematic_blend_max_activation_speed_mps = node->declare_parameter<double>(
-      "kinematic_blend_max_activation_speed_mps", lio_config.kinematic_blend_max_activation_speed_mps);
-  const auto kinematic_blend_speed_gate_min_scans = node->declare_parameter<int>(
-      "kinematic_blend_speed_gate_min_scans",
-      static_cast<int>(lio_config.kinematic_blend_speed_gate_min_scans));
-  lio_config.kinematic_blend_speed_gate_min_scans = static_cast<std::size_t>(
-      kinematic_blend_speed_gate_min_scans > 0 ? kinematic_blend_speed_gate_min_scans : 1);
-  lio_config.kinematic_blend_speed_reenable_delay_sec = node->declare_parameter<double>(
-      "kinematic_blend_speed_reenable_delay_sec",
-      lio_config.kinematic_blend_speed_reenable_delay_sec);
-  lio_config.kinematic_blend_min_speed =
-      node->declare_parameter<double>("kinematic_blend_min_speed", lio_config.kinematic_blend_min_speed);
-  lio_config.kinematic_blend_min_accel_magnitude_variance = node->declare_parameter<double>(
-      "kinematic_blend_min_accel_magnitude_variance",
-      lio_config.kinematic_blend_min_accel_magnitude_variance);
-  const auto kinematic_blend_inactivity_gate_min_scans =
-      node->declare_parameter<int>(
-          "kinematic_blend_inactivity_gate_min_scans",
-          static_cast<int>(
-              lio_config.kinematic_blend_inactivity_gate_min_scans));
-  lio_config.kinematic_blend_inactivity_gate_min_scans =
-      static_cast<std::size_t>(
-          kinematic_blend_inactivity_gate_min_scans > 0
-              ? kinematic_blend_inactivity_gate_min_scans
-              : 1);
-  lio_config.kinematic_blend_max_yaw_rate_rad_s = node->declare_parameter<double>(
-      "kinematic_blend_max_yaw_rate_rad_s", lio_config.kinematic_blend_max_yaw_rate_rad_s);
-  const auto kinematic_blend_yaw_gate_min_scans = node->declare_parameter<int>(
-      "kinematic_blend_yaw_gate_min_scans",
-      static_cast<int>(lio_config.kinematic_blend_yaw_gate_min_scans));
-  lio_config.kinematic_blend_yaw_gate_min_scans = static_cast<std::size_t>(
-      kinematic_blend_yaw_gate_min_scans > 0 ? kinematic_blend_yaw_gate_min_scans : 1);
-  lio_config.kinematic_blend_range_scene_gate = node->declare_parameter<bool>(
-      "kinematic_blend_range_scene_gate", lio_config.kinematic_blend_range_scene_gate);
-  lio_config.kinematic_blend_scene_near_range_m = node->declare_parameter<double>(
-      "kinematic_blend_scene_near_range_m", lio_config.kinematic_blend_scene_near_range_m);
-  lio_config.kinematic_blend_scene_max_near_fraction = node->declare_parameter<double>(
-      "kinematic_blend_scene_max_near_fraction", lio_config.kinematic_blend_scene_max_near_fraction);
-  lio_config.kinematic_blend_scene_far_range_m = node->declare_parameter<double>(
-      "kinematic_blend_scene_far_range_m", lio_config.kinematic_blend_scene_far_range_m);
-  lio_config.kinematic_blend_scene_min_far_fraction = node->declare_parameter<double>(
-      "kinematic_blend_scene_min_far_fraction", lio_config.kinematic_blend_scene_min_far_fraction);
-  const auto kinematic_blend_scene_min_valid_points = node->declare_parameter<int>(
-      "kinematic_blend_scene_min_valid_points",
-      static_cast<int>(lio_config.kinematic_blend_scene_min_valid_points));
-  lio_config.kinematic_blend_scene_min_valid_points = static_cast<std::size_t>(
-      kinematic_blend_scene_min_valid_points > 0 ? kinematic_blend_scene_min_valid_points : 1);
-  lio_config.kinematic_blend_scene_reenable_delay_sec = node->declare_parameter<double>(
-      "kinematic_blend_scene_reenable_delay_sec",
-      lio_config.kinematic_blend_scene_reenable_delay_sec);
-  lio_config.kinematic_blend_map_update_max_propagation_weight = node->declare_parameter<double>(
-      "kinematic_blend_map_update_max_propagation_weight",
-      lio_config.kinematic_blend_map_update_max_propagation_weight);
-  lio_config.kinematic_blend_map_update_min_fraction = node->declare_parameter<double>(
-      "kinematic_blend_map_update_min_fraction", lio_config.kinematic_blend_map_update_min_fraction);
-
-  // ---- intensity/reflectivity texture constraint (fork addition; default-off) ----
-  lio_config.intensity_constraint =
-      node->declare_parameter<bool>("intensity_constraint", lio_config.intensity_constraint);
-  lio_config.intensity_bin_size_m =
-      node->declare_parameter<double>("intensity_bin_size_m", lio_config.intensity_bin_size_m);
-  lio_config.intensity_profile_half_length_m = node->declare_parameter<double>(
-      "intensity_profile_half_length_m", lio_config.intensity_profile_half_length_m);
-  lio_config.intensity_max_shift_m =
-      node->declare_parameter<double>("intensity_max_shift_m", lio_config.intensity_max_shift_m);
-  lio_config.intensity_min_correlation =
-      node->declare_parameter<double>("intensity_min_correlation", lio_config.intensity_min_correlation);
-  lio_config.intensity_min_peak_margin =
-      node->declare_parameter<double>("intensity_min_peak_margin", lio_config.intensity_min_peak_margin);
-  const auto intensity_peak_exclusion_radius_bins = node->declare_parameter<int>(
-      "intensity_peak_exclusion_radius_bins",
-      static_cast<int>(lio_config.intensity_peak_exclusion_radius_bins));
-  lio_config.intensity_peak_exclusion_radius_bins = static_cast<size_t>(
-      intensity_peak_exclusion_radius_bins > 0
-          ? intensity_peak_exclusion_radius_bins
-          : 0);
-  const auto intensity_min_filled_bins = node->declare_parameter<int>(
-      "intensity_min_filled_bins", static_cast<int>(lio_config.intensity_min_filled_bins));
-  lio_config.intensity_min_filled_bins =
-      static_cast<size_t>(intensity_min_filled_bins > 0 ? intensity_min_filled_bins : 1);
-  lio_config.intensity_oriented_grid = node->declare_parameter<bool>(
-      "intensity_oriented_grid", lio_config.intensity_oriented_grid);
-  lio_config.intensity_grid_half_width_m = node->declare_parameter<double>(
-      "intensity_grid_half_width_m", lio_config.intensity_grid_half_width_m);
-  lio_config.intensity_grid_max_lateral_shift_m =
-      node->declare_parameter<double>(
-          "intensity_grid_max_lateral_shift_m",
-          lio_config.intensity_grid_max_lateral_shift_m);
-  lio_config.intensity_grid_height_weight = node->declare_parameter<double>(
-      "intensity_grid_height_weight",
-      lio_config.intensity_grid_height_weight);
-  lio_config.intensity_disagreement_gate =
-      node->declare_parameter<bool>("intensity_disagreement_gate", lio_config.intensity_disagreement_gate);
-  lio_config.intensity_disagreement_min_mps =
-      node->declare_parameter<double>("intensity_disagreement_min_mps", lio_config.intensity_disagreement_min_mps);
-  const auto intensity_disagreement_min_scans = node->declare_parameter<int>(
-      "intensity_disagreement_min_scans", static_cast<int>(lio_config.intensity_disagreement_min_scans));
-  lio_config.intensity_disagreement_min_scans =
-      static_cast<size_t>(intensity_disagreement_min_scans > 0 ? intensity_disagreement_min_scans : 1);
-  lio_config.intensity_disagreement_weight = node->declare_parameter<double>(
-      "intensity_disagreement_weight", lio_config.intensity_disagreement_weight);
-
-  // ---- scan-gap re-anchor + kidnap relocalization (fork addition; default preserves legacy
-  // behavior for max_scan_delta_sec, kidnap features themselves default-off) ----
-  lio_config.max_scan_delta_sec =
-      node->declare_parameter<double>("max_scan_delta_sec", lio_config.max_scan_delta_sec);
-  lio_config.enable_kidnap_relocalization =
-      node->declare_parameter<bool>("enable_kidnap_relocalization", lio_config.enable_kidnap_relocalization);
-  lio_config.reset_on_registration_failure =
-      node->declare_parameter<bool>("reset_on_registration_failure", lio_config.reset_on_registration_failure);
-  lio_config.recovery_min_failures =
-      node->declare_parameter<int>("recovery_min_failures", lio_config.recovery_min_failures);
-  lio_config.relocalize_after_scan_gap =
-      node->declare_parameter<bool>("relocalize_after_scan_gap", lio_config.relocalize_after_scan_gap);
-  lio_config.relocalization_min_correspondences = node->declare_parameter<int>(
-      "relocalization_min_correspondences", lio_config.relocalization_min_correspondences);
-  lio_config.relocalization_min_inlier_ratio =
-      node->declare_parameter<double>("relocalization_min_inlier_ratio", lio_config.relocalization_min_inlier_ratio);
-  lio_config.relocalization_max_mean_error =
-      node->declare_parameter<double>("relocalization_max_mean_error", lio_config.relocalization_max_mean_error);
-  lio_config.relocalization_max_correspondence_distance = node->declare_parameter<double>(
-      "relocalization_max_correspondence_distance", lio_config.relocalization_max_correspondence_distance);
-  lio_config.relocalization_yaw_samples =
-      node->declare_parameter<int>("relocalization_yaw_samples", lio_config.relocalization_yaw_samples);
-  lio_config.relocalization_pose_stride =
-      node->declare_parameter<int>("relocalization_pose_stride", lio_config.relocalization_pose_stride);
-  lio_config.relocalization_min_pose_separation = node->declare_parameter<int>(
-      "relocalization_min_pose_separation", lio_config.relocalization_min_pose_separation);
-  lio_config.relocalization_max_iterations =
-      node->declare_parameter<int>("relocalization_max_iterations", lio_config.relocalization_max_iterations);
-
-  lio = std::make_unique<core::LIO>(lio_config);
-
-  // ---- direct visual odometry frontend params (fork addition; default-off) ----
-  direct_visual_frontend = node->declare_parameter<bool>("direct_visual_frontend", direct_visual_frontend);
-  direct_visual_require_previous_weak_direction = node->declare_parameter<bool>(
-      "direct_visual_require_previous_weak_direction", direct_visual_require_previous_weak_direction);
-
-  // ---- radar topic + ego-velocity estimator params (fork addition; default-off) ----
-  radar_topic = node->declare_parameter<std::string>("radar_topic", radar_topic);
-  if (!radar_topic.empty()) {
-    radar_ego_velocity_config.doppler_sign =
-        node->declare_parameter<double>("radar_doppler_sign", radar_ego_velocity_config.doppler_sign);
-    radar_ego_velocity_config.ransac_inlier_threshold = node->declare_parameter<double>(
-        "radar_ransac_inlier_threshold", radar_ego_velocity_config.ransac_inlier_threshold);
-    const auto radar_ransac_iterations = node->declare_parameter<int>(
-        "radar_ransac_iterations", static_cast<int>(radar_ego_velocity_config.ransac_iterations));
-    radar_ego_velocity_config.ransac_iterations =
-        static_cast<std::size_t>(radar_ransac_iterations > 0 ? radar_ransac_iterations : 1);
-    const auto radar_min_inliers = node->declare_parameter<int>(
-        "radar_min_inliers", static_cast<int>(radar_ego_velocity_config.min_inliers));
-    radar_ego_velocity_config.min_inliers = static_cast<std::size_t>(radar_min_inliers > 0 ? radar_min_inliers : 1);
-    radar_velocity_scale = node->declare_parameter<double>("radar_velocity_scale", radar_velocity_scale);
-    // Per-axis radar velocity sigmas (radar sensor frame: forward/lateral/vertical), used only
-    // by lio_config.radar_velocity_continuous_fusion to build each prior's info_base (see
-    // RadarVelocityPrior::info_base and BaseNode::radar_callback). Declared unconditionally
-    // whenever a radar topic is configured -- harmless when continuous fusion is off. Defaults
-    // reflect the fog validation: near-unbiased forward-velocity estimate, weak lateral/vertical
-    // (narrow-FOV radar, limited direction diversity).
-    radar_sigma_forward_mps = node->declare_parameter<double>("radar_sigma_forward_mps", radar_sigma_forward_mps);
-    radar_sigma_lateral_mps = node->declare_parameter<double>("radar_sigma_lateral_mps", radar_sigma_lateral_mps);
-    radar_sigma_vertical_mps = node->declare_parameter<double>("radar_sigma_vertical_mps", radar_sigma_vertical_mps);
+  // Extrinsics given as parameters; the rest come from TF on the first messages.
+  if (config.extrinsic_imu2base) {
+    extrinsic_imu2base = *config.extrinsic_imu2base;
   }
-
-  // Lidar per-point timestamp processing params, namespaced under lidar_timestamps.*
-  timestamp_proc_config.multiplier_to_seconds = node->declare_parameter<double>(
-      "lidar_timestamps.multiplier_to_seconds", timestamp_proc_config.multiplier_to_seconds);
-  timestamp_proc_config.offset_seconds =
-      node->declare_parameter<double>("lidar_timestamps.offset_seconds", timestamp_proc_config.offset_seconds);
-  timestamp_proc_config.force_absolute =
-      node->declare_parameter<bool>("lidar_timestamps.force_absolute", timestamp_proc_config.force_absolute);
-  timestamp_proc_config.force_relative =
-      node->declare_parameter<bool>("lidar_timestamps.force_relative", timestamp_proc_config.force_relative);
-
-  // manually, if, define extrinsics
-  parse_cli_extrinsics();
+  if (config.extrinsic_lidar2base) {
+    extrinsic_lidar2base = *config.extrinsic_lidar2base;
+  }
+  if (config.extrinsic_cam2base) {
+    extrinsic_cam2base = *config.extrinsic_cam2base;
+    visual_extrinsic_set = true;
+  }
+  if (config.extrinsic_radar2base) {
+    extrinsic_radar2base = *config.extrinsic_radar2base;
+    radar_extrinsic_set = true;
+  }
+  extrinsics_set = static_cast<bool>(config.extrinsic_imu2base) && static_cast<bool>(config.extrinsic_lidar2base);
+  if (!extrinsics_set) {
+    tf_listener = std::make_shared<tf2_ros::TransformListener>(*tf_buffer);
+  }
   if (lio->config.visual_fusion.enabled) {
     if (direct_visual_frontend) {
       configure_direct_visual_frontend();
@@ -869,7 +595,7 @@ BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& opti
                      "Subscribed to IMU: "
                          << imu_topic << (!imu_frame.empty() ? " (frame " + imu_frame + ")" : "") << " and LiDAR: "
                          << lidar_topic << (!lidar_frame.empty() ? " (frame " + lidar_frame + ")" : "")
-                         << ". Max number of threads: " << lio_config.max_num_threads << ". Publishing odometry to "
+                         << ". Max number of threads: " << config.lio.max_num_threads << ". Publishing odometry to "
                          << odom_topic << " ( " << odom_frame
                          << " ) and acceleration "
                             "estimates to rko_lio/lidar_acceleration. Deskewing is "
@@ -877,60 +603,13 @@ BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& opti
                          << (publish_deskewed_scan ? (" Publishing deskewed_cloud to " + deskewed_scan_topic + ".")
                                                    : ""));
 
-  // disk logging
-  dump_results = node->declare_parameter<bool>("dump_results", dump_results);
-  results_dir = node->declare_parameter<std::string>("results_dir", results_dir);
-  run_name = node->declare_parameter<std::string>("run_name", run_name);
-  rclcpp::on_shutdown([this]() {
-    // i'll need to look into rclcpp::Context a bit more, but for now i think this callback should be called before
-    // anything gets destroyed.
+  shutdown_callback_handle = node->get_node_base_interface()->get_context()->add_on_shutdown_callback([this]() {
     if (dump_results) {
-      // it is probably still a veery good idea to make dump_results_to_disk noexcept
       dump_results_to_disk(results_dir, run_name);
     }
   });
 
   RCLCPP_INFO(node->get_logger(), "RKO LIO Node is up!");
-}
-
-void BaseNode::parse_cli_extrinsics() {
-  auto parse_extrinsic = [this](const std::string& name, Sophus::SE3d& extrinsic) {
-    const std::string param_name = "extrinsic_" + name + "2base_quat_xyzw_xyz";
-    const std::vector<double> vec = node->declare_parameter<std::vector<double>>(param_name, std::vector<double>{});
-
-    if (vec.size() != 7) {
-      if (!vec.empty()) {
-        RCLCPP_WARN_STREAM(node->get_logger(),
-                           "Parameter 'extrinsic_"
-                               << name << "2base_quat_xyzw_xyz' is set but has wrong size: " << vec.size()
-                               << ". Expected 7 (qx, qy, qz, qw, x, y, z). check the value: "
-                               << Eigen::Map<const Eigen::VectorXd>(vec.data(), vec.size()).transpose());
-      }
-      return false;
-    }
-    Eigen::Quaterniond q(vec[3], vec[0], vec[1], vec[2]); // qw, qx, qy, qz
-    if (q.norm() < 1e-6) {
-      throw std::runtime_error(name + " extrinsic quaternion has zero norm");
-    }
-    extrinsic = Sophus::SE3d(q, Eigen::Vector3d(vec[4], vec[5], vec[6]));
-    RCLCPP_INFO_STREAM(node->get_logger(), "Parsed " << name << " extrinsic as: " << extrinsic.log().transpose());
-    return true;
-  };
-  const bool imu_ok = parse_extrinsic("imu", extrinsic_imu2base);
-  const bool lidar_ok = parse_extrinsic("lidar", extrinsic_lidar2base);
-  if (lio->config.visual_fusion.enabled) {
-    visual_extrinsic_set = parse_extrinsic("cam", extrinsic_cam2base);
-  }
-  if (lio->config.radar_velocity_fusion || lio->config.radar_velocity_continuous_fusion) {
-    radar_extrinsic_set = parse_extrinsic("radar", extrinsic_radar2base);
-    if (!radar_extrinsic_set) {
-      RCLCPP_WARN_STREAM(node->get_logger(),
-                         "radar_velocity_fusion/radar_velocity_continuous_fusion is enabled but "
-                         "extrinsic_radar2base_quat_xyzw_xyz was not set; assuming identity rotation between "
-                         "radar and base.");
-    }
-  }
-  extrinsics_set = imu_ok && lidar_ok;
 }
 
 bool BaseNode::ensure_frame_and_extrinsics(std::string& target_frame,
@@ -969,24 +648,28 @@ bool BaseNode::check_and_set_extrinsics() {
 std::tuple<core::Timestamps, core::Vector3dVector>
 BaseNode::process_lidar_msg(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& lidar_msg) const {
   const core::Nsec header_stamp = utils::to_ns(lidar_msg->header.stamp);
-  if (lio->config.deskew) {
-    const auto& [scan, raw_timestamps] = utils::point_cloud2_to_eigen_with_timestamps(lidar_msg);
-    const core::Timestamps& timestamps = core::process_timestamps(raw_timestamps, header_stamp, timestamp_proc_config);
-    return {timestamps, scan};
+  if (!lio->config.deskew) {
+    RCLCPP_WARN_STREAM_ONCE(node->get_logger(),
+                            "Deskewing is disabled. Populating timestamps with static header time.");
   }
-  RCLCPP_WARN_STREAM_ONCE(node->get_logger(), "Deskewing is disabled. Populating timestamps with static header time.");
-  const core::Vector3dVector scan = utils::point_cloud2_to_eigen(lidar_msg);
-  const core::Nsec corrected_stamp =
-      header_stamp + std::chrono::duration_cast<core::Nsec>(std::chrono::duration<double>(
-                         timestamp_proc_config.offset_seconds));
-  return {{.min = corrected_stamp, .max = corrected_stamp, .times = core::TimestampVector(scan.size(), corrected_stamp)},
-          scan};
+  return driver::process_lidar_frame(utils::point_cloud_view(*lidar_msg), header_stamp, lio->config.deskew,
+                                     timestamp_proc_config);
 }
 
 std::vector<float>
 BaseNode::process_lidar_intensity(const sensor_msgs::msg::PointCloud2::ConstSharedPtr& lidar_msg) const {
   // Only parsed when an intensity-based feature is enabled: point_cloud2_to_intensity() still
   // iterates the whole cloud, so skip it entirely on the (default) common path.
+  if (lio->config.photometric) {
+    // The photometric images take precedence over the reflectivity-profile features.
+    std::vector<float> values = utils::point_cloud2_field_as_float(lidar_msg, photometric_channel);
+    if (values.empty()) {
+      RCLCPP_WARN_STREAM_ONCE(node->get_logger(), "photometric is enabled but the point cloud on "
+                                                      << lidar_topic << " has no '" << photometric_channel
+                                                      << "' field; photometric terms will not be used.");
+    }
+    return values;
+  }
   const bool intensity_needed = lio->config.intensity_constraint || lio->config.intensity_disagreement_gate;
   if (!intensity_needed) {
     return {};
@@ -1017,9 +700,19 @@ void BaseNode::publish_lidar_outputs(const core::Vector3dVector& deskewed_frame)
     std_msgs::msg::Header header;
     header.frame_id = lidar_frame;
     header.stamp = utils::to_ros_time(lio->lidar_state.time);
-    frame_publisher->publish(utils::eigen_to_point_cloud2(deskewed_frame, header));
+    frame_publisher->publish(utils::eigen_to_point_cloud2(
+        deskewed_scan_voxel_size > 0.0 ? core::voxel_down_sample(deskewed_frame, deskewed_scan_voxel_size)
+                                       : deskewed_frame,
+        header));
   }
-  publish_odometry(lio->lidar_state, odom_publisher);
+  if (lio->output_poses_with_timestamps.empty()) {
+    publish_odometry(lio->lidar_state, odom_publisher);
+  } else {
+    // output_filter_position_sigma: the filtered position with the registered attitude
+    core::State output_state = lio->lidar_state;
+    output_state.pose = lio->output_poses_with_timestamps.back().second;
+    publish_odometry(output_state, odom_publisher);
+  }
   if (publish_lidar_acceleration) {
     publish_lidar_accel(lio->lidar_state);
   }
@@ -1035,7 +728,7 @@ void BaseNode::publish_odometry(const core::State& state,
   // [v0.8 Phase 1, diagnostic-only] anisotropic covariance from the final ICP Hessian; see
   // pose_covariance_from_state's doc comment above. Only this field is new -- pose.pose and
   // twist.twist are set exactly as before.
-  odom_msg.pose.covariance = pose_covariance_from_state(state);
+  odom_msg.pose.covariance = driver::pose_covariance_from_state(state);
   utils::eigen_vector3d_to_ros_xyz(state.velocity, odom_msg.twist.twist.linear);
   utils::eigen_vector3d_to_ros_xyz(state.angular_velocity, odom_msg.twist.twist.angular);
   publisher->publish(odom_msg);
@@ -1081,7 +774,11 @@ void BaseNode::publish_map_loop() {
   }
 }
 
-BaseNode::~BaseNode() { atomic_node_running = false; }
+BaseNode::~BaseNode() {
+  atomic_node_running = false;
+  // Nodes can be destroyed before their context shuts down (including failed derived constructors).
+  node->get_node_base_interface()->get_context()->remove_on_shutdown_callback(shutdown_callback_handle);
+}
 
 // ---- radar ego-velocity fusion (fork addition) ----
 
@@ -1498,7 +1195,10 @@ void BaseNode::dump_results_to_disk(const std::filesystem::path& results_dir, co
     const std::filesystem::path output_file = output_dir / (run_name + "_tum_" + std::to_string(index) + ".txt");
     // dump poses
     if (std::ofstream file(output_file); file.is_open()) {
-      for (const auto& [timestamp, pose] : lio->poses_with_timestamps) {
+      // the filtered output when output_filter_position_sigma is set
+      const auto& poses = lio->output_poses_with_timestamps.empty() ? lio->poses_with_timestamps
+                                                                     : lio->output_poses_with_timestamps;
+      for (const auto& [timestamp, pose] : poses) {
         const Eigen::Vector3d& translation = pose.translation();
         const Eigen::Quaterniond& quaternion = pose.so3().unit_quaternion();
         file << std::fixed << std::setprecision(6) << core::to_seconds(timestamp) << " " << translation.x() << " "
@@ -1575,6 +1275,80 @@ void BaseNode::dump_results_to_disk(const std::filesystem::path& results_dir, co
         std::cout << "Radar velocity fusion summary written to " << radar_file << "\n";
       }
     }
+    // Photometric registration summary.
+    if (lio->config.photometric) {
+      const nlohmann::json photometric_summary = {
+          {"frame_count", lio->photometric_frame_count},
+          {"scan_count", lio->photometric_scan_count},
+          {"mean_patches_per_scan",
+           lio->photometric_scan_count > 0
+               ? static_cast<double>(lio->photometric_patch_sum) / static_cast<double>(lio->photometric_scan_count)
+               : 0.0},
+          {"gap_skip_count", lio->photometric_gap_skip_count},
+          {"tracked_patches_at_end", lio->photometric_features().features().size()}};
+      const std::filesystem::path photometric_file = output_dir / "photometric_summary.json";
+      if (std::ofstream file(photometric_file); file.is_open()) {
+        file << photometric_summary.dump(4) << "\n";
+        std::cout << "Photometric summary written to " << photometric_file << "\n";
+      }
+    }
+    // Gait speed summary.
+    if (lio->config.gait_speed_prior) {
+      nlohmann::json gait_summary = {{"applied_count", lio->gait_speed_applied_count},
+                                     {"correction_limited_count", lio->gait_correction_limited_count},
+                                     {"reversal_count", lio->gait_reversal_count},
+                                     {"hold_count", lio->gait_hold_count},
+                                     {"standing_count", lio->gait_standing_count}};
+      if (const auto step = lio->gait_step_length()) {
+        gait_summary["step_length_m"] = *step;
+      }
+      const std::filesystem::path gait_file = output_dir / "gait_speed_summary.json";
+      if (std::ofstream file(gait_file); file.is_open()) {
+        file << gait_summary.dump(4) << "\n";
+      }
+    }
+    // Inertial window summary.
+    if (lio->config.inertial_window) {
+      const auto& window = lio->inertial_window();
+      const nlohmann::json window_summary = {
+          {"solve_count", lio->inertial_window_solve_count},
+          {"final_accelerometer_bias_mps2",
+           {window.accelerometer_bias()(0), window.accelerometer_bias()(1), window.accelerometer_bias()(2)}},
+          {"final_gyroscope_bias_radps",
+           {window.gyroscope_bias()(0), window.gyroscope_bias()(1), window.gyroscope_bias()(2)}}};
+      const std::filesystem::path window_file = output_dir / "inertial_window_summary.json";
+      if (std::ofstream file(window_file); file.is_open()) {
+        file << window_summary.dump(4) << "\n";
+      }
+    }
+    // Bump image registration summary.
+    if (lio->config.bump_image_registration) {
+      const nlohmann::json bump_summary = {{"rotation_fallback_count", lio->bump_rotation_fallback_count}};
+      const std::filesystem::path bump_file = output_dir / "bump_image_summary.json";
+      if (std::ofstream file(bump_file); file.is_open()) {
+        file << bump_summary.dump(4) << "\n";
+        std::cout << "Bump image summary written to " << bump_file << "\n";
+      }
+      if (!lio->bump_rotation_corrections.empty()) {
+        const std::filesystem::path corrections_file = output_dir / "bump_rotation_corrections.csv";
+        if (std::ofstream file(corrections_file); file.is_open()) {
+          file << "time_sec,rotation_correction_deg\n" << std::setprecision(17);
+          for (const auto& [time_sec, rotation_deg] : lio->bump_rotation_corrections) {
+            file << time_sec << "," << rotation_deg << "\n";
+          }
+        }
+      }
+    }
+    if (lio->config.close_scene_max_median_range > 0.0) {
+      std::cout << "Close-scene settings used on " << lio->close_scene_scan_count << " registered scans ("
+                << lio->close_scene_fallback_count << " registered again with the base settings)\n";
+    }
+    if (lio->config.start_standstill_radius > 0.0) {
+      std::cout << "Standing still near the start on " << lio->start_standstill_count << " scan intervals\n";
+    }
+    if (lio->config.keypoint_shortfall_voxel_multiplier > 0.0) {
+      std::cout << "Keypoints taken again at the finer voxel on " << lio->keypoint_shortfall_scan_count << " scans\n";
+    }
     // Sliding-window gravity alignment summary.
     if (lio->config.gravity_window_alignment) {
       const nlohmann::json gravity_summary = {
@@ -1592,6 +1366,24 @@ void BaseNode::dump_results_to_disk(const std::filesystem::path& results_dir, co
         file << gravity_summary.dump(4) << "\n";
         std::cout << "Gravity alignment summary written to " << gravity_file << "\n";
       }
+    }
+    if (lio->config.vehicle_stall_guard) {
+      std::cout << "Stall guard held the speed on " << lio->stall_guard.held_scan_count << " scans ("
+                << lio->stall_guard.hold_count << " stalls)\n";
+    }
+    if (lio->config.max_tilt_correction_deg > 0.0) {
+      std::cout << "Tilt correction limited on " << lio->tilt_correction_limited_count << " scans";
+      if (lio->config.max_tilt_correction_median_factor > 0.0) {
+        std::cout << ", last limit " << lio->tilt_correction_last_limit_rad * 180.0 / M_PI << " deg";
+      }
+      std::cout << "\n";
+    }
+    if (lio->config.max_yaw_correction_deg > 0.0) {
+      std::cout << "Yaw correction limited on " << lio->yaw_correction_limited_count << " scans\n";
+    }
+    if (lio->config.gyro_bias_time_constant_sec > 0.0) {
+      std::cout << "Gyro bias tracked on " << lio->gyro_bias_update_count << " scans, final "
+                << lio->imu_bias.gyroscope.transpose() << "\n";
     }
     // Kinematic velocity gate summary.
     if (lio->config.kinematic_velocity_gate) {

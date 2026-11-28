@@ -27,7 +27,10 @@
 #include "rko_lio/ros/utils/rosbag.hpp"
 // other
 #include <sensor_msgs/msg/image.hpp>
+#include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <std_msgs/msg/float32_multi_array.hpp>
+#include <chrono>
+#include <cmath>
 
 namespace {
 template <typename T>
@@ -47,13 +50,22 @@ public:
   std::unique_ptr<utils::BufferableBag> bag;
 
   BagProgressPublisher::SharedPtr bag_progress_publisher;
+  // Fork addition: the bag's NavSatFix topic, passed through to the ROS graph so a
+  // backend can georeference the map (the offline node otherwise keeps every bag topic
+  // to itself). Empty = off.
+  std::string gnss_topic;
+  rclcpp::Publisher<sensor_msgs::msg::NavSatFix>::SharedPtr gnss_publisher;
 
   float total_bag_msgs = 0;
   float processed_bag_msgs = 0;
   std::chrono::steady_clock::time_point bag_start_time;
 
   explicit OfflineNode(const rclcpp::NodeOptions& options)
-      : ThreadedNode("rko_lio_offline_node", options), bag_start_time(std::chrono::steady_clock::now()) {
+      // The bag reader waits while the registration has frames to work on, so a short queue only
+      // keeps fewer converted scans in memory (10 frames, 1 s at 10 Hz, instead of the online 50;
+      // about 60 MB less on a 32-beam Hesai). The queue still holds the frames that wait for IMU
+      // data later in the bag.
+      : ThreadedNode("rko_lio_offline_node", options, 10), bag_start_time(std::chrono::steady_clock::now()) {
     // bag reading
     const tf2::Duration skip_to_time = tf2::durationFromSec(node->declare_parameter<double>("skip_to_time", 0.0));
     // Fork addition: dispatch the optional radar and direct-visual-frontend image topics from
@@ -65,9 +77,15 @@ public:
     if (!radar_topic.empty()) {
       topics.push_back(radar_topic);
     }
+    gnss_topic = node->declare_parameter<std::string>("gnss_topic", "");
+    if (!gnss_topic.empty()) {
+      topics.push_back(gnss_topic);
+      // Reliable and deep: the bag is read faster than real time and every fix counts.
+      gnss_publisher = node->create_publisher<sensor_msgs::msg::NavSatFix>(gnss_topic, rclcpp::QoS(1000));
+    }
     bag = std::make_unique<utils::BufferableBag>(node->declare_parameter<std::string>("bag_path"),
-                                                 std::make_shared<utils::BufferableBag::TFBridge>(node), topics,
-                                                 skip_to_time);
+                                                 std::make_shared<utils::BufferableBag::TFBridge>(*node),
+                                                 topics, skip_to_time);
     total_bag_msgs = bag->message_count();
     bag_progress_publisher = node->create_publisher<std_msgs::msg::Float32MultiArray>("rko_lio/bag_progress", 10);
   }
@@ -90,10 +108,35 @@ public:
     bag_progress_publisher->publish(progress_msg);
   }
 
-  void run() {
+  bool run() {
+    // Offline processing can finish before DDS discovers map recorders. Opt in
+    // to waiting for both outputs; ordinary trajectory-only runs need no reader.
+    const double subscriber_timeout = node->declare_parameter<double>("output_subscriber_timeout_sec", 0.0);
+    if (!std::isfinite(subscriber_timeout) || subscriber_timeout < 0.0) {
+      RCLCPP_ERROR(node->get_logger(), "output_subscriber_timeout_sec must be finite and nonnegative");
+      return false;
+    }
+    if (subscriber_timeout > 0.0) {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(subscriber_timeout);
+      while (odom_publisher->get_subscription_count() == 0 ||
+             (publish_deskewed_scan && frame_publisher->get_subscription_count() == 0) ||
+             (gnss_publisher && gnss_publisher->get_subscription_count() == 0)) {
+        if (!rclcpp::ok() || std::chrono::steady_clock::now() >= deadline) {
+          RCLCPP_ERROR(node->get_logger(), "Timed out waiting for offline odometry/scan%s subscribers",
+                       gnss_publisher ? "/GNSS" : "");
+          return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      RCLCPP_INFO(node->get_logger(), "Offline output subscribers ready; starting bag processing");
+    }
     while (rclcpp::ok() && !bag->finished()) {
       {
-        if (lidar_buffer.size() >= 0.9 * max_lidar_buffer_size) {
+        // Throttle only while the registration thread can drain the buffer. When it is idle because the
+        // oldest queued frame still waits for IMU data, that data can only come from the bag, so keep
+        // reading (the LiDAR callback drops the oldest frame once the buffer is full). Otherwise a bag whose
+        // IMU stream ends before its LiDAR stream leaves both threads waiting on each other forever.
+        if (lidar_buffer.size() >= 0.9 * max_lidar_buffer_size && (atomic_can_process || registration_busy.load())) {
           RCLCPP_WARN_STREAM_ONCE(node->get_logger(),
                                   "Lidar buffer size: " << lidar_buffer.size()
                                                         << ", max_lidar_buffer_size: " << max_lidar_buffer_size
@@ -122,6 +165,9 @@ public:
         // Fork addition: radar ego-velocity fusion dispatch.
         const auto& radar_msg = deserialize_next_msg<sensor_msgs::msg::PointCloud2>(serialized_msg);
         radar_callback(radar_msg);
+      } else if (gnss_publisher && topic_name == gnss_topic) {
+        // Fork addition: GNSS pass-through, published as read (stamps untouched).
+        gnss_publisher->publish(*deserialize_next_msg<sensor_msgs::msg::NavSatFix>(serialized_msg));
       }
 
       processed_bag_msgs++;
@@ -151,6 +197,7 @@ public:
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    return true;
   }
 };
 } // namespace rko_lio::ros
@@ -159,7 +206,7 @@ int main(int argc, char** argv) {
   const rko_lio::core::Timer timer("RKO LIO Offline Node");
   rclcpp::init(argc, argv);
   auto node = rko_lio::ros::OfflineNode(rclcpp::NodeOptions());
-  node.run();
+  const bool success = node.run();
   rclcpp::shutdown();
-  return 0;
+  return success ? 0 : 1;
 }
