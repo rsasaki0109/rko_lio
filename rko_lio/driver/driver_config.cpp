@@ -204,6 +204,16 @@ DriverConfig declare_driver_config(Parameters& params) {
       1, params.declare<int64_t>("min_icp_keypoints", static_cast<int64_t>(config.lio.min_icp_keypoints))));
   config.lio.keypoint_shortfall_voxel_multiplier = params.declare<double>(
       "keypoint_shortfall_voxel_multiplier", config.lio.keypoint_shortfall_voxel_multiplier);
+  config.lio.keypoint_observability_voxel_multiplier = params.declare<double>(
+      "keypoint_observability_voxel_multiplier", config.lio.keypoint_observability_voxel_multiplier);
+  config.lio.keypoint_observability_min_ratio =
+      params.declare<double>("keypoint_observability_min_ratio", config.lio.keypoint_observability_min_ratio);
+  const auto keypoint_observability_min_normals = params.declare<int>(
+      "keypoint_observability_min_normals", static_cast<int>(config.lio.keypoint_observability_min_normals));
+  config.lio.keypoint_observability_min_normals =
+      static_cast<size_t>(keypoint_observability_min_normals > 0 ? keypoint_observability_min_normals : 1);
+  config.lio.keypoint_observability_log_path = params.declare<std::string>(
+      "keypoint_observability_log_path", config.lio.keypoint_observability_log_path);
 
   // ---- degeneracy-aware ICP solve (fork addition; default-off) ----
   config.lio.degeneracy_aware_solve =

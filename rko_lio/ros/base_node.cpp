@@ -1347,6 +1347,10 @@ void BaseNode::dump_results_to_disk(const std::filesystem::path& results_dir, co
     if (lio->config.keypoint_shortfall_voxel_multiplier > 0.0) {
       std::cout << "Keypoints taken again at the finer voxel on " << lio->keypoint_shortfall_scan_count << " scans\n";
     }
+    if (lio->config.keypoint_observability_voxel_multiplier > 0.0) {
+      std::cout << "Keypoints taken again at the observability voxel on " << lio->keypoint_observability_scan_count
+                << " of " << lio->keypoint_observability_checked_count << " scans\n";
+    }
     // Sliding-window gravity alignment summary.
     if (lio->config.gravity_window_alignment) {
       const nlohmann::json gravity_summary = {

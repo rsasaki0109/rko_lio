@@ -680,7 +680,7 @@ LIO::LIO(const Config& config_)
   // Per-voxel normals are only maintained when the localizability weighting can
   // consume them; the default path pays nothing.
   map.set_compact_points(config.local_map_compact_points);
-  map.set_maintain_normals(config.localizability_weighting ||
+  map.set_maintain_normals(config.localizability_weighting || config.keypoint_observability_voxel_multiplier > 0.0 ||
                            (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
   if (config.gait_speed_prior) {
     GaitSpeedEstimator::Config gait_config;
@@ -1438,12 +1438,43 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
       config.deskew ? preprocess_scan(deskew_scan(scan, timestamps, current_lidar_time, relative_pose_at_time), config)
                     : preprocess_scan(scan, config);
 
+  bool shortfall_refined = false;
   if (config.keypoint_shortfall_voxel_multiplier > 0.0 &&
       preproc_result.keypoints.size() < std::max<size_t>(1, config.min_icp_keypoints)) {
     Vector3dVector finer = refine_keypoints(preproc_result, config, config.keypoint_shortfall_voxel_multiplier);
     if (finer.size() > preproc_result.keypoints.size()) {
       preproc_result.keypoints = std::move(finer);
       ++keypoint_shortfall_scan_count;
+      shortfall_refined = true;
+    }
+  }
+
+  if (config.keypoint_observability_voxel_multiplier > 0.0 && !shortfall_refined) {
+    Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
+    std::size_t normals = 0;
+    for (const auto& keypoint : preproc_result.keypoints) {
+      if (const auto normal = map.voxel_normal(initial_guess * keypoint)) {
+        information.noalias() += *normal * normal->transpose();
+        ++normals;
+      }
+    }
+    double ratio = 0.0;
+    if (normals >= std::max<size_t>(1, config.keypoint_observability_min_normals)) {
+      const Eigen::Vector3d eigenvalues = Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(information).eigenvalues();
+      ratio = eigenvalues(2) > 0.0 ? std::max(0.0, eigenvalues(0)) / eigenvalues(2) : 0.0;
+    }
+    ++keypoint_observability_checked_count;
+    const bool refine = ratio >= config.keypoint_observability_min_ratio;
+    if (refine) {
+      preproc_result.keypoints = refine_keypoints(preproc_result, config, config.keypoint_observability_voxel_multiplier);
+      ++keypoint_observability_scan_count;
+    }
+    if (!config.keypoint_observability_log_path.empty()) {
+      if (!_keypoint_observability_log) {
+        _keypoint_observability_log = std::make_shared<std::ofstream>(config.keypoint_observability_log_path);
+      }
+      *_keypoint_observability_log << current_lidar_time.count() << ' ' << std::setprecision(6) << ratio << ' '
+                                   << normals << ' ' << (refine ? 1 : 0) << '\n';
     }
   }
 

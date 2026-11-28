@@ -50,6 +50,8 @@
 #include <tuple>
 #include <limits>
 #include <optional>
+#include <fstream>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -252,6 +254,21 @@ public:
      *  double-downsample mode) before it is dropped. A small scene, such as a stairwell, can
      *  leave too few keypoints at the regular keypoint voxel while the scan itself is full. */
     double keypoint_shortfall_voxel_multiplier = 0.0;
+
+    /** When positive, a scan whose keypoints (at the regular keypoint voxel, placed with the
+     *  initial guess) see a well-conditioned set of local-map surface normals takes its
+     *  keypoints again at voxel_size times this multiplier (from the map-resolution downsample
+     *  in double-downsample mode). Well conditioned: at least keypoint_observability_min_normals
+     *  keypoints fall in voxels with a normal, and the smallest eigenvalue of sum(n n^T) is at
+     *  least keypoint_observability_min_ratio times the largest. A finer keypoint grid helps
+     *  where structure is dense in every direction and hurts where a few planes dominate
+     *  (bench_report/data/phase1_global/screen_g24). Needs the per-voxel normals, which this
+     *  key switches on. A scan that took the shortfall refinement is left as it is. */
+    double keypoint_observability_voxel_multiplier = 0.0;
+    double keypoint_observability_min_ratio = 0.1;
+    size_t keypoint_observability_min_normals = 100;
+    /** When non-empty, one line per scan is appended here: time_ns ratio normals refined. */
+    std::string keypoint_observability_log_path;
 
     /** Minimum weight for orientation regularization. */
     double min_beta = 200;
@@ -1134,6 +1151,9 @@ public:
   std::size_t start_standstill_count = 0;
   /** Scans whose keypoints were taken again at the finer voxel (keypoint_shortfall_voxel_multiplier). */
   std::size_t keypoint_shortfall_scan_count = 0;
+  /** Scans that were checked / refined by keypoint_observability_voxel_multiplier. */
+  std::size_t keypoint_observability_checked_count = 0;
+  std::size_t keypoint_observability_scan_count = 0;
   std::size_t localizability_weighted_scan_count = 0;
   double localizability_boosted_fraction_sum = 0.0;
 
@@ -1300,6 +1320,8 @@ private:
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _gravity_alignment_window;
   /** The configuration with the close_scene_* keys applied, built on the first close scan. */
   std::optional<Config> _close_scene_config;
+  /** keypoint_observability_log_path's stream, opened on the first checked scan. */
+  std::shared_ptr<std::ofstream> _keypoint_observability_log;
   /** The sensor has left the start_standstill_radius around its start. */
   bool _left_start = false;
   /** This scan interval stood still near the start (start_standstill_radius). */
