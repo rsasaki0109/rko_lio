@@ -107,6 +107,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["degeneracy_well_conditioned_ratio"] = nlohmann_json_t.degeneracy_well_conditioned_ratio;
   nlohmann_json_j["degeneracy_multiplicity_relative_gap"] = nlohmann_json_t.degeneracy_multiplicity_relative_gap;
   nlohmann_json_j["degeneracy_prior_weight"] = nlohmann_json_t.degeneracy_prior_weight;
+  nlohmann_json_j["degeneracy_translation_only"] = nlohmann_json_t.degeneracy_translation_only;
   nlohmann_json_j["degeneracy_persistence_gate"] = nlohmann_json_t.degeneracy_persistence_gate;
   nlohmann_json_j["degeneracy_persistence_min_scans"] = nlohmann_json_t.degeneracy_persistence_min_scans;
   nlohmann_json_j["degeneracy_persistence_tracking_ratio"] = nlohmann_json_t.degeneracy_persistence_tracking_ratio;
@@ -273,6 +274,7 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("degeneracy_multiplicity_relative_gap")
       .get_to(nlohmann_json_t.degeneracy_multiplicity_relative_gap);
   nlohmann_json_j.at("degeneracy_prior_weight").get_to(nlohmann_json_t.degeneracy_prior_weight);
+  nlohmann_json_j.at("degeneracy_translation_only").get_to(nlohmann_json_t.degeneracy_translation_only);
   nlohmann_json_j.at("degeneracy_persistence_gate").get_to(nlohmann_json_t.degeneracy_persistence_gate);
   nlohmann_json_j.at("degeneracy_persistence_min_scans").get_to(nlohmann_json_t.degeneracy_persistence_min_scans);
   nlohmann_json_j.at("degeneracy_persistence_tracking_ratio")

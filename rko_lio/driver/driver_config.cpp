@@ -214,6 +214,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       "degeneracy_multiplicity_relative_gap", config.lio.degeneracy_multiplicity_relative_gap);
   config.lio.degeneracy_prior_weight =
       params.declare<double>("degeneracy_prior_weight", config.lio.degeneracy_prior_weight);
+  config.lio.degeneracy_translation_only =
+      params.declare<bool>("degeneracy_translation_only", config.lio.degeneracy_translation_only);
   config.lio.degeneracy_persistence_gate =
       params.declare<bool>("degeneracy_persistence_gate", config.lio.degeneracy_persistence_gate);
   const auto degeneracy_persistence_min_scans = params.declare<int>(

@@ -301,6 +301,11 @@ public:
     /** Motion-prior weight in an isolated degenerate direction. */
     double degeneracy_prior_weight = 0.25;
 
+    /** degeneracy_aware_solve: blend the prior only along the weakest pure translation (the
+     *  Schur complement's), with degeneracy_well_conditioned_ratio as the threshold on its
+     *  share of the translation information; the rotation stays the ICP's. */
+    bool degeneracy_translation_only = false;
+
     /** Require a weak world-frame direction to persist across scans before intervention. */
     bool degeneracy_persistence_gate = false;
 

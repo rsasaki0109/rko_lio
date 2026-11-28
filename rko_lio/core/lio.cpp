@@ -522,6 +522,7 @@ IcpResult icp(const Vector3dVector& frame,
       solve_config.well_conditioned_ratio = config.degeneracy_well_conditioned_ratio;
       solve_config.multiplicity_relative_gap = config.degeneracy_multiplicity_relative_gap;
       solve_config.degenerate_prior_weight = config.degeneracy_prior_weight;
+      solve_config.translation_only = config.degeneracy_translation_only;
       solve_config.require_persistent_direction = config.degeneracy_persistence_gate;
       solve_config.persistent_direction_min_absolute_cosine =
           config.degeneracy_persistence_min_absolute_cosine;
