@@ -24,6 +24,13 @@ add_library(rko_lio.core STATIC)
 
 add_library(rko_lio::core ALIAS rko_lio.core)
 
+if(MSVC)
+  # std::stable_sort's temporary buffer of Eigen-aligned types (direct_visual_odometry.cpp)
+  # instantiates std::aligned_storage with an alignment above max_align_t, which MSVC rejects
+  # unless the conforming layout is confirmed.
+  target_compile_definitions(rko_lio.core PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
+endif()
+
 compat_target_sources(
   rko_lio.core
   PRIVATE lio.cpp
