@@ -921,6 +921,22 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
   bump_map.clear();
   _inertial_window.reset();
   lidar_state.pose = recovery_pose;
+  if (config.relevel_on_reset && _body_accel_window.size() >= 10 &&
+      to_seconds(_body_accel_window.back().first - _body_accel_window.front().first) >=
+          0.5 * config.gravity_window_sec) {
+    const Eigen::Vector3d mean_body_accel =
+        _body_accel_window_sum / static_cast<double>(_body_accel_window.size());
+    const GravityAlignmentCorrection level = compute_gravity_alignment_correction(
+        lidar_state.pose.so3() * mean_body_accel, GRAVITY_MAG, config.gravity_alignment_max_magnitude_deviation, 1.0,
+        M_PI, M_PI);
+    if (level.valid) {
+      lidar_state.pose.so3() = level.correction * lidar_state.pose.so3();
+      _gravity_alignment_window.clear(); // world-frame samples of the old attitude
+      ++reset_relevel_count;
+      reset_relevel_last_tilt_rad = level.tilt_rad;
+      std::cout << "[INFO] Local reset re-levelled by " << level.tilt_rad * 180.0 / M_PI << " deg.\n";
+    }
+  }
   lidar_state.time = current_lidar_time;
   lidar_state.velocity.setZero();
   lidar_state.angular_velocity.setZero();
@@ -1091,6 +1107,15 @@ void LIO::add_imu_measurement(const ImuControl& base_imu) {
   imu_state.time = base_imu.time;
 
   interval_stats.update(unbiased_ang_vel, unbiased_accel, compensated_accel);
+  if (config.relevel_on_reset) {
+    _body_accel_window.emplace_back(base_imu.time, unbiased_accel);
+    _body_accel_window_sum += unbiased_accel;
+    while (!_body_accel_window.empty() &&
+           to_seconds(base_imu.time - _body_accel_window.front().first) > config.gravity_window_sec) {
+      _body_accel_window_sum -= _body_accel_window.front().second;
+      _body_accel_window.pop_front();
+    }
+  }
   if (config.gait_speed_prior) {
     _gait.add_imu(to_seconds(base_imu.time), base_imu.acceleration);
     if (dt > 0.0) {

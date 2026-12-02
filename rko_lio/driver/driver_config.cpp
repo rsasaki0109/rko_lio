@@ -381,6 +381,7 @@ DriverConfig declare_driver_config(Parameters& params) {
       "gravity_alignment_max_yaw_rate_rad_s", config.lio.gravity_alignment_max_yaw_rate_rad_s);
   config.lio.gravity_alignment_relevel_map =
       params.declare<bool>("gravity_alignment_relevel_map", config.lio.gravity_alignment_relevel_map);
+  config.lio.relevel_on_reset = params.declare<bool>("relevel_on_reset", config.lio.relevel_on_reset);
   config.lio.gravity_alignment_relevel_min_tilt_rad = params.declare<double>(
       "gravity_alignment_relevel_min_tilt_rad", config.lio.gravity_alignment_relevel_min_tilt_rad);
 

@@ -532,6 +532,15 @@ public:
      *  is on. */
     double gravity_alignment_relevel_min_tilt_rad = 0.005;
 
+    /** At a local reset (reset_on_registration_failure), re-level the roll and pitch of the pose the
+     *  new local map starts from, using the mean accelerometer sample in the body frame over the last
+     *  gravity_window_sec of IMU. That window is kept whether or not scans register, so it holds
+     *  through a stretch where the LiDAR sees nothing (a boat at sea), during which the gyro alone
+     *  carries the attitude and a biased gyro tilts it over (Pohang Canal: 75..84 deg after a
+     *  15-min blind stretch). Yaw is kept. The magnitude gate is
+     *  gravity_alignment_max_magnitude_deviation; at least half a window of samples is needed. */
+    bool relevel_on_reset = false;
+
     /** Accelerometer-consistency velocity gate (see kinematic_velocity_gate.hpp). Clamps the
      *  per-scan velocity change along the previous motion direction to the measured body
      *  acceleration plus kinematic_gate_accel_margin, breaking the geometric zero-motion
@@ -1116,6 +1125,9 @@ public:
   std::size_t gyro_bias_update_count = 0;
   std::size_t gravity_alignment_attempt_count = 0;
   std::size_t gravity_alignment_applied_count = 0;
+  /** Local resets re-levelled by relevel_on_reset, and the tilt (rad) the last one removed. */
+  std::size_t reset_relevel_count = 0;
+  double reset_relevel_last_tilt_rad = 0.0;
   double gravity_alignment_last_tilt_rad = 0.0;
   double gravity_alignment_correction_rad_sum = 0.0;
   /** Angle (deg) between the re-estimated gravity and the initial world z
@@ -1318,6 +1330,10 @@ private:
   /** Sliding window of (scan time, world-frame raw-accelerometer interval mean) samples for
    *  gravity_window_alignment. Entries older than gravity_window_sec are dropped each scan. */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _gravity_alignment_window;
+  /** Body-frame accelerometer samples (bias-corrected) of the last gravity_window_sec, and their
+   *  sum (relevel_on_reset). */
+  std::deque<std::pair<Nsec, Eigen::Vector3d>> _body_accel_window;
+  Eigen::Vector3d _body_accel_window_sum = Eigen::Vector3d::Zero();
   /** The configuration with the close_scene_* keys applied, built on the first close scan. */
   std::optional<Config> _close_scene_config;
   /** keypoint_observability_log_path's stream, opened on the first checked scan. */
