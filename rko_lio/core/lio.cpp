@@ -938,7 +938,9 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
     }
   }
   lidar_state.time = current_lidar_time;
-  lidar_state.velocity.setZero();
+  if (!config.dead_reckon_dropped_scans) {
+    lidar_state.velocity.setZero();
+  }
   lidar_state.angular_velocity.setZero();
   lidar_state.linear_acceleration.setZero();
   // [v0.8 Phase 1, diagnostic-only] the local map was just cleared and
@@ -970,6 +972,17 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
 }
 
 Vector3dVector LIO::drop_failed_scan(const Nsec& current_lidar_time, const std::string& reason) {
+  if (config.dead_reckon_dropped_scans && lidar_state.time > EPSILON_TIME && interval_stats.imu_count > 0 &&
+      current_lidar_time > lidar_state.time) {
+    // Keep this interval's IMU propagation: pose as predicted, body velocity v + a dt seen from the new attitude.
+    const double dt = to_seconds(current_lidar_time - lidar_state.time);
+    const Eigen::Vector3d accel = interval_stats.body_acceleration_sum / interval_stats.imu_count;
+    const Sophus::SE3d predicted = predict_pose_at(current_lidar_time);
+    const Eigen::Vector3d velocity_world = lidar_state.pose.so3() * (lidar_state.velocity + accel * dt);
+    lidar_state.pose = predicted;
+    lidar_state.velocity = predicted.so3().inverse() * velocity_world;
+    ++dead_reckoned_scan_count;
+  }
   lidar_state.time = current_lidar_time;
   _inertial_window.reset();
   // [v0.8 Phase 1, diagnostic-only] no ICP solve happened for the dropped scan.
@@ -1105,7 +1118,12 @@ void LIO::add_imu_measurement(const ImuControl& base_imu) {
   tau.head<3>() = imu_state.velocity * dt + compensated_accel * square(dt) / 2;
   tau.tail<3>() = unbiased_ang_vel * dt;
   imu_state.pose = imu_state.pose * Sophus::SE3d::exp(tau);
-  imu_state.velocity += compensated_accel * dt;
+  if (config.dead_reckon_dropped_scans) {
+    // body-frame velocity seen from the rotated body (matters over a long dead-reckoned gap)
+    imu_state.velocity = Sophus::SO3d::exp(unbiased_ang_vel * dt).inverse() * (imu_state.velocity + compensated_accel * dt);
+  } else {
+    imu_state.velocity += compensated_accel * dt;
+  }
   imu_state.angular_velocity = unbiased_ang_vel;
   imu_state.time = base_imu.time;
 
@@ -1229,6 +1247,12 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     // next scans then register from a stale heading and position.
     if (interval_stats.imu_count > 0) {
       lidar_state.pose = imu_state.pose;
+      if (config.dead_reckon_dropped_scans) {
+        // the IMU propagated through the gap: keep its velocity too (and do not predict it again)
+        lidar_state.velocity = imu_state.velocity;
+        lidar_state.time = current_lidar_time;
+        ++dead_reckoned_scan_count;
+      }
     }
     ++_consecutive_registration_failures;
     return drop_failed_scan(current_lidar_time,

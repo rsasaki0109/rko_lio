@@ -551,6 +551,15 @@ public:
     double reset_correspondence_distance = 0.0;
     int reset_wide_scans = 10;
 
+    /** Carry the pose and the velocity on with the IMU through scans that are dropped (too few
+     *  points, a registration failure before a reset), and keep that velocity at a local reset
+     *  instead of zero. Without it a dropped scan restarts the IMU propagation from the last
+     *  registered state each time, so after a LiDAR-blind stretch the new local map starts standing
+     *  and, on a road or a canal whose travel direction is weakly constrained, the registration
+     *  settles near "no motion" (Boreas, 22 m/s after a 60-s blackout: ~15 s at 0.3..0.6 m/s).
+     *  Dead reckoning with the IMU's own errors; meant with a good IMU or a short blind stretch. */
+    bool dead_reckon_dropped_scans = false;
+
     /** Accelerometer-consistency velocity gate (see kinematic_velocity_gate.hpp). Clamps the
      *  per-scan velocity change along the previous motion direction to the measured body
      *  acceleration plus kinematic_gate_accel_margin, breaking the geometric zero-motion
@@ -1139,6 +1148,8 @@ public:
   std::size_t reset_relevel_count = 0;
   /** Scans registered coarse-to-fine after a reset (reset_correspondence_distance). */
   std::size_t reset_wide_scan_count = 0;
+  /** Dropped scans carried on with the IMU (dead_reckon_dropped_scans). */
+  std::size_t dead_reckoned_scan_count = 0;
   double reset_relevel_last_tilt_rad = 0.0;
   double gravity_alignment_last_tilt_rad = 0.0;
   double gravity_alignment_correction_rad_sum = 0.0;

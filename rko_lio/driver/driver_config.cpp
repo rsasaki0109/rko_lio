@@ -385,6 +385,8 @@ DriverConfig declare_driver_config(Parameters& params) {
   config.lio.reset_correspondence_distance =
       params.declare<double>("reset_correspondence_distance", config.lio.reset_correspondence_distance);
   config.lio.reset_wide_scans = params.declare<int>("reset_wide_scans", config.lio.reset_wide_scans);
+  config.lio.dead_reckon_dropped_scans =
+      params.declare<bool>("dead_reckon_dropped_scans", config.lio.dead_reckon_dropped_scans);
   config.lio.gravity_alignment_relevel_min_tilt_rad = params.declare<double>(
       "gravity_alignment_relevel_min_tilt_rad", config.lio.gravity_alignment_relevel_min_tilt_rad);
 

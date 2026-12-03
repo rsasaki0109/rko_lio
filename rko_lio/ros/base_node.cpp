@@ -148,6 +148,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["relevel_on_reset"] = nlohmann_json_t.relevel_on_reset;
   nlohmann_json_j["reset_correspondence_distance"] = nlohmann_json_t.reset_correspondence_distance;
   nlohmann_json_j["reset_wide_scans"] = nlohmann_json_t.reset_wide_scans;
+  nlohmann_json_j["dead_reckon_dropped_scans"] = nlohmann_json_t.dead_reckon_dropped_scans;
   nlohmann_json_j["localizability_weighting"] = nlohmann_json_t.localizability_weighting;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
   nlohmann_json_j["localizability_min_step_m"] = nlohmann_json_t.localizability_min_step_m;
@@ -327,6 +328,7 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("relevel_on_reset").get_to(nlohmann_json_t.relevel_on_reset);
   nlohmann_json_j.at("reset_correspondence_distance").get_to(nlohmann_json_t.reset_correspondence_distance);
   nlohmann_json_j.at("reset_wide_scans").get_to(nlohmann_json_t.reset_wide_scans);
+  nlohmann_json_j.at("dead_reckon_dropped_scans").get_to(nlohmann_json_t.dead_reckon_dropped_scans);
   nlohmann_json_j.at("localizability_weighting").get_to(nlohmann_json_t.localizability_weighting);
   nlohmann_json_j.at("localizability_boost").get_to(nlohmann_json_t.localizability_boost);
   nlohmann_json_j.at("localizability_min_step_m").get_to(nlohmann_json_t.localizability_min_step_m);
