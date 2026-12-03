@@ -541,6 +541,16 @@ public:
      *  gravity_alignment_max_magnitude_deviation; at least half a window of samples is needed. */
     bool relevel_on_reset = false;
 
+    /** After a local reset (reset_on_registration_failure) the new local map starts with zero
+     *  velocity, so the next scans are predicted standing; a vehicle moving at speed is then several
+     *  times max_correspondence_distance away from its prediction and the registration settles near
+     *  "no motion" (Boreas, 22 m/s after a 60-s LiDAR blackout: 0.5 m/s registered for ~15 s). For
+     *  reset_wide_scans scans after a reset, each scan is registered coarse first with this
+     *  correspondence distance (m; its voxel search radius to match), then fine with the usual settings
+     *  from there. 0: off. */
+    double reset_correspondence_distance = 0.0;
+    int reset_wide_scans = 10;
+
     /** Accelerometer-consistency velocity gate (see kinematic_velocity_gate.hpp). Clamps the
      *  per-scan velocity change along the previous motion direction to the measured body
      *  acceleration plus kinematic_gate_accel_margin, breaking the geometric zero-motion
@@ -1127,6 +1137,8 @@ public:
   std::size_t gravity_alignment_applied_count = 0;
   /** Local resets re-levelled by relevel_on_reset, and the tilt (rad) the last one removed. */
   std::size_t reset_relevel_count = 0;
+  /** Scans registered coarse-to-fine after a reset (reset_correspondence_distance). */
+  std::size_t reset_wide_scan_count = 0;
   double reset_relevel_last_tilt_rad = 0.0;
   double gravity_alignment_last_tilt_rad = 0.0;
   double gravity_alignment_correction_rad_sum = 0.0;
@@ -1334,6 +1346,8 @@ private:
    *  sum (relevel_on_reset). */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _body_accel_window;
   Eigen::Vector3d _body_accel_window_sum = Eigen::Vector3d::Zero();
+  /** Scans still to register coarse-to-fine after a reset (reset_correspondence_distance). */
+  int _reset_wide_remaining = 0;
   /** The configuration with the close_scene_* keys applied, built on the first close scan. */
   std::optional<Config> _close_scene_config;
   /** keypoint_observability_log_path's stream, opened on the first checked scan. */

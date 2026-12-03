@@ -960,6 +960,9 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
   update_maps(map_update_frame, lidar_state.pose, &filtered_frame);
   poses_with_timestamps.emplace_back(lidar_state.time, lidar_state.pose);
   record_output_pose(false);
+  if (config.reset_correspondence_distance > 0.0) {
+    _reset_wide_remaining = std::max(0, config.reset_wide_scans);
+  }
   _consecutive_registration_failures = 0;
   std::cout << "[INFO] Kidnap recovery accepted scan at " << to_seconds(current_lidar_time) << "s via " << reason
             << ".\n";
@@ -1665,6 +1668,19 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
                     config.degeneracy_adaptive_iteration_budget && _adaptive_iteration_hold_remaining > 0,
                     visual_pose_prior, degeneracy_prior_pose, localizability_axis, scan_config.localizability_boost,
                     use_photometric ? &photometric_terms : nullptr, use_bump ? &bump_terms : nullptr);
+      if (_reset_wide_remaining > 0 && !registration_skipped_this_scan) {
+        // Coarse with the wide correspondence distance from the (standing) prediction, then fine as usual.
+        --_reset_wide_remaining;
+        ++reset_wide_scan_count;
+        Config wide = config;
+        wide.max_correspondence_distance = config.reset_correspondence_distance;
+        const IcpResult coarse = icp(preproc_result.keypoints, map, initial_guess, wide, kf_step.info,
+                                     voxel_search_radius_for_distance(map, config.reset_correspondence_distance));
+        icp_result = icp(preproc_result.keypoints, map, coarse.pose, scan_config, kf_step.info, 1,
+                         _persistent_weak_direction_tracker.state(), false, visual_pose_prior, degeneracy_prior_pose,
+                         localizability_axis, scan_config.localizability_boost,
+                         use_photometric ? &photometric_terms : nullptr, use_bump ? &bump_terms : nullptr);
+      }
       // A close scan that the close-scene settings do not explain well (too few keypoints within
       // their correspondence cap, e.g. a large initial error the tight cap cannot capture) is
       // registered again: coarse with the base settings, then fine with the close-scene settings.
