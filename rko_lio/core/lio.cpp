@@ -1279,7 +1279,11 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     return pose;
   };
 
-  const Sophus::SE3d initial_guess = predict_pose_at(current_lidar_time);
+  Sophus::SE3d initial_guess = predict_pose_at(current_lidar_time);
+  if (samplewise_rotation && config.samplewise_gyro_prediction) {
+    // The attitude the deskew ends the scan at, from the integrated gyro samples.
+    initial_guess.so3() = lidar_state.pose.so3() * relative_pose_at_time(current_lidar_time).so3();
+  }
 
   // Photometric frame: the organized scan as a filtered intensity image, with the deskew
   // transform of every point so a deskewed point maps back to the pixel it was captured at.
