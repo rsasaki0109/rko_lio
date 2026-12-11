@@ -239,6 +239,16 @@ public:
      * interval's mean angular velocity, as before rko_lio #14. */
     bool samplewise_gyro_deskew = true;
 
+    /** With samplewise_gyro_deskew: also predict the scan's attitude for the registration (its
+     *  initial guess, and the reference of max_tilt_correction_deg, max_yaw_correction_deg and the
+     *  gyro bias tracking) from the integrated gyro samples instead of the interval's mean angular
+     *  velocity. The mean rate times the interval is not the integrated rotation when the rotation
+     *  axis turns within the interval; after dropped scans during a fast swing (about 0.6 s at up
+     *  to 330 deg/s on a handheld MID-360) the two differ by more than 15 deg, and the
+     *  registration can settle on the mean-rate attitude and keep the error. Off by default, so
+     *  existing outputs are unchanged. */
+    bool samplewise_gyro_prediction = false;
+
     /** Voxel-size multiplier used only for ICP keypoints in double-downsample mode. */
     double icp_keypoint_voxel_multiplier = 1.5;
 

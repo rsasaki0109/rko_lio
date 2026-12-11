@@ -444,6 +444,34 @@ TEST_CASE("samplewise_gyro_deskew only matters when the rate changes within an i
   }
 }
 
+TEST_CASE("samplewise_gyro_prediction predicts the attitude from the integrated gyro samples", "[register_scan]") {
+  const auto cloud = make_hollow_cube();
+  // 200 Hz IMU between the scans: 0.5 s about x, then 0.5 s about y, at 1 rad/s. The mean rate
+  // times the interval is a rotation about the diagonal, which misses the integrated rotation by
+  // the coning term (about 7 deg here).
+  constexpr double rate = 1.0;
+  const Sophus::SO3d integrated = Sophus::SO3d::rotX(0.5 * rate) * Sophus::SO3d::rotY(0.5 * rate);
+  const Sophus::SO3d mean_rate = Sophus::SO3d::exp(Eigen::Vector3d{0.5 * rate, 0.5 * rate, 0.0});
+  REQUIRE((integrated.inverse() * mean_rate).log().norm() > 0.1);
+  auto second_scan_attitude = [&](bool samplewise_prediction) {
+    LIO::Config config;
+    config.samplewise_gyro_prediction = samplewise_prediction;
+    // Keep the attitude at the prediction: the registration may correct neither tilt nor yaw.
+    config.max_tilt_correction_deg = 1e-9;
+    config.max_yaw_correction_deg = 1e-9;
+    LIO lio(config);
+    lio.register_scan(cloud, linspace_timestamps(cloud.size(), 0.0, FIRST_SCAN_END));
+    feed_imu(lio, FIRST_SCAN_END + 0.005, FIRST_SCAN_END + 0.5, 100, {0.0, 0.0, GRAVITY_MAG}, {rate, 0.0, 0.0});
+    feed_imu(lio, FIRST_SCAN_END + 0.505, SECOND_SCAN_END, 100, {0.0, 0.0, GRAVITY_MAG}, {0.0, rate, 0.0});
+    REQUIRE_FALSE(lio.register_scan(cloud, instant_timestamps(cloud.size(), SECOND_SCAN_END)).empty());
+    return lio.lidar_state.pose.so3();
+  };
+
+  REQUIRE_FALSE(LIO::Config{}.samplewise_gyro_prediction);
+  REQUIRE((second_scan_attitude(true).inverse() * integrated).log().norm() < 1e-6);
+  REQUIRE((second_scan_attitude(false).inverse() * mean_rate).log().norm() < 1e-6);
+}
+
 TEST_CASE("Bump images alone and with the point-to-point terms both recover a translation", "[register_scan]") {
   auto run = [](const double point_to_point_weight) {
     LIO::Config config;

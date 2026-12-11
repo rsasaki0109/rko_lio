@@ -147,6 +147,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       params.declare<bool>("legacy_voxel_downsample", config.lio.legacy_voxel_downsample);
   config.lio.samplewise_gyro_deskew =
       params.declare<bool>("samplewise_gyro_deskew", config.lio.samplewise_gyro_deskew);
+  config.lio.samplewise_gyro_prediction =
+      params.declare<bool>("samplewise_gyro_prediction", config.lio.samplewise_gyro_prediction);
   config.lio.min_beta = params.declare<double>("min_beta", config.lio.min_beta);
   config.lio.gait_speed_prior = params.declare<bool>("gait_speed_prior", config.lio.gait_speed_prior);
   config.lio.gait_window_sec = params.declare<double>("gait_window_sec", config.lio.gait_window_sec);

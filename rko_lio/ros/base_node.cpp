@@ -235,6 +235,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["relocalization_max_iterations"] = nlohmann_json_t.relocalization_max_iterations;
   nlohmann_json_j["legacy_voxel_downsample"] = nlohmann_json_t.legacy_voxel_downsample;
   nlohmann_json_j["samplewise_gyro_deskew"] = nlohmann_json_t.samplewise_gyro_deskew;
+  nlohmann_json_j["samplewise_gyro_prediction"] = nlohmann_json_t.samplewise_gyro_prediction;
   nlohmann_json_j["start_standstill_radius"] = nlohmann_json_t.start_standstill_radius;
   nlohmann_json_j["start_standstill_max_accel_std"] = nlohmann_json_t.start_standstill_max_accel_std;
   nlohmann_json_j["start_standstill_hold"] = nlohmann_json_t.start_standstill_hold;
@@ -419,6 +420,8 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
       nlohmann_json_j.value("legacy_voxel_downsample", nlohmann_json_t.legacy_voxel_downsample);
   nlohmann_json_t.samplewise_gyro_deskew =
       nlohmann_json_j.value("samplewise_gyro_deskew", nlohmann_json_t.samplewise_gyro_deskew);
+  nlohmann_json_t.samplewise_gyro_prediction =
+      nlohmann_json_j.value("samplewise_gyro_prediction", nlohmann_json_t.samplewise_gyro_prediction);
   nlohmann_json_t.start_standstill_radius =
       nlohmann_json_j.value("start_standstill_radius", nlohmann_json_t.start_standstill_radius);
   nlohmann_json_t.start_standstill_max_accel_std =
