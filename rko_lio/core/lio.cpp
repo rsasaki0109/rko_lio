@@ -23,16 +23,17 @@
  */
 
 #include "lio.hpp"
-#include "robust_gravity_residual.hpp"
 #include "degeneracy_aware_solve.hpp"
 #include "gravity_alignment.hpp"
 #include "kinematic_scene_range_gate.hpp"
 #include "kinematic_velocity_blend.hpp"
 #include "kinematic_velocity_gate.hpp"
 #include "localizability_weighting.hpp"
+#include "point_to_plane_diagnostics.hpp"
 #include "preprocess_scan.hpp"
 #include "profiler.hpp"
 #include "radar_ego_velocity.hpp"
+#include "robust_gravity_residual.hpp"
 #include "util.hpp"
 // other
 #include <sophus/se3.hpp>
@@ -681,8 +682,9 @@ LIO::LIO(const Config& config_)
   // Per-voxel normals are only maintained when the localizability weighting can
   // consume them; the default path pays nothing.
   map.set_compact_points(config.local_map_compact_points);
-  map.set_maintain_normals(config.localizability_weighting ||
-                           (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
+  map.set_maintain_normals(
+      config.localizability_weighting || config.point_to_plane_diagnostics ||
+      (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
   if (config.gait_speed_prior) {
     GaitSpeedEstimator::Config gait_config;
     gait_config.window_sec = config.gait_window_sec;
@@ -2752,6 +2754,13 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     }
     lidar_state.icp_diagnostics = IcpDiagnostics{icp_H, icp_b, LocalizabilitySummary::from_hessian(icp_H),
                                                  persistent_direction, degeneracy_intervention_count};
+    if (config.point_to_plane_diagnostics) {
+      const PointToPlaneHessian plane =
+          point_to_plane_hessian(preproc_result.keypoints, lidar_state.pose, map, config.max_correspondence_distance);
+      lidar_state.icp_diagnostics->plane_computed = true;
+      lidar_state.icp_diagnostics->plane_H = plane.H;
+      lidar_state.icp_diagnostics->plane_correspondences = plane.correspondences;
+    }
     if (config.degeneracy_persistence_gate) {
       degeneracy_persistence_diagnostics.push_back({current_lidar_time, persistent_direction, degeneracy_intervention_count});
     }

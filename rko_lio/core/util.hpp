@@ -117,6 +117,11 @@ struct IcpDiagnostics {
   PersistentWeakDirectionState persistent_weak_direction;
   /** ICP iterations in this scan where the persistent-direction intervention ran. */
   std::size_t degeneracy_intervention_count = 0;
+  /** Point-to-plane Hessian of the scan at its final pose (point_to_plane_diagnostics), the twist
+   *  about the sensor on world-aligned axes. `plane_computed` is false when that option is off. */
+  bool plane_computed = false;
+  Eigen::Matrix6d plane_H = Eigen::Matrix6d::Zero();
+  std::size_t plane_correspondences = 0;
 };
 
 struct DegeneracyPersistenceDiagnosticsSample {
