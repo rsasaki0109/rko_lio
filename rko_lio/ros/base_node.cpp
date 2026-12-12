@@ -147,6 +147,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["gravity_alignment_relevel_map"] = nlohmann_json_t.gravity_alignment_relevel_map;
   nlohmann_json_j["gravity_alignment_relevel_min_tilt_rad"] = nlohmann_json_t.gravity_alignment_relevel_min_tilt_rad;
   nlohmann_json_j["localizability_weighting"] = nlohmann_json_t.localizability_weighting;
+  nlohmann_json_j["point_to_plane_diagnostics"] = nlohmann_json_t.point_to_plane_diagnostics;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
   nlohmann_json_j["localizability_min_step_m"] = nlohmann_json_t.localizability_min_step_m;
   nlohmann_json_j["localizability_normal_only"] = nlohmann_json_t.localizability_normal_only;
@@ -325,6 +326,9 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("gravity_alignment_relevel_min_tilt_rad")
       .get_to(nlohmann_json_t.gravity_alignment_relevel_min_tilt_rad);
   nlohmann_json_j.at("localizability_weighting").get_to(nlohmann_json_t.localizability_weighting);
+  if (nlohmann_json_j.contains("point_to_plane_diagnostics")) {
+    nlohmann_json_j.at("point_to_plane_diagnostics").get_to(nlohmann_json_t.point_to_plane_diagnostics);
+  }
   nlohmann_json_j.at("localizability_boost").get_to(nlohmann_json_t.localizability_boost);
   nlohmann_json_j.at("localizability_min_step_m").get_to(nlohmann_json_t.localizability_min_step_m);
   nlohmann_json_j.at("localizability_normal_only").get_to(nlohmann_json_t.localizability_normal_only);

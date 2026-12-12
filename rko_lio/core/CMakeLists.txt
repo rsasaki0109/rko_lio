@@ -58,6 +58,7 @@ compat_target_sources(
         ../../rko_lio/core/intensity_profile.hpp
         ../../rko_lio/core/oriented_intensity_grid.hpp
         ../../rko_lio/core/persistent_weak_direction.hpp
+        ../../rko_lio/core/point_to_plane_diagnostics.hpp
         ../../rko_lio/core/photometric_features.hpp
         ../../rko_lio/core/photometric_image.hpp
         ../../rko_lio/core/preprocess_scan.hpp

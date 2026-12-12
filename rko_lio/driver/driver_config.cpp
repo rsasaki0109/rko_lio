@@ -381,6 +381,8 @@ DriverConfig declare_driver_config(Parameters& params) {
   // ---- localizability-aware ICP weighting (fork addition; default-off) ----
   config.lio.localizability_weighting =
       params.declare<bool>("localizability_weighting", config.lio.localizability_weighting);
+  config.lio.point_to_plane_diagnostics =
+      params.declare<bool>("point_to_plane_diagnostics", config.lio.point_to_plane_diagnostics);
   config.lio.localizability_boost =
       params.declare<double>("localizability_boost", config.lio.localizability_boost);
   config.lio.localizability_min_step_m =

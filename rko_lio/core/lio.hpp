@@ -662,6 +662,13 @@ public:
      *  maintenance in the local map (skipped entirely when off). */
     bool localizability_weighting = false;
 
+    /** Also compute the point-to-plane Hessian of each registered scan against the map
+     *  (point_to_plane_diagnostics.hpp) and report it in State::icp_diagnostics, where the drivers
+     *  fill the pose covariance from it. The ICP's own Hessian is point-to-point: its translation
+     *  block is the identity, so it cannot show corridor degeneracy. Diagnostic only: maintains
+     *  per-voxel normals in the map but changes no estimate. */
+    bool point_to_plane_diagnostics = false;
+
     /** Correspondence weight boost for a fully axis-aligned surface normal. */
     double localizability_boost = 30.0;
 
