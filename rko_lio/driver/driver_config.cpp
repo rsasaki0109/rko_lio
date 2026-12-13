@@ -385,6 +385,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       params.declare<bool>("localizability_weighting", config.lio.localizability_weighting);
   config.lio.point_to_plane_diagnostics =
       params.declare<bool>("point_to_plane_diagnostics", config.lio.point_to_plane_diagnostics);
+  config.lio.sector_consistency_max_correspondence_distance = params.declare<double>(
+      "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);
   config.lio.localizability_boost =
       params.declare<double>("localizability_boost", config.lio.localizability_boost);
   config.lio.localizability_min_step_m =

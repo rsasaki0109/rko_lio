@@ -123,6 +123,15 @@ struct VoxelHashMap {
    *  (callers should use |n . axis| style expressions only). */
   std::optional<Eigen::Vector3d> voxel_normal(const Eigen::Vector3d& point) const;
 
+  /** Unit normal of the surface at `point` from its `k` nearest map points (in the 3x3x3 voxels
+   *  around it), if there are `k` and they are planar: (mid - smallest) / largest eigenvalue of
+   *  their covariance at least `min_planarity`. Unlike voxel_normal it needs no normal maintenance
+   *  and follows the points near `point` rather than the first ones of its voxel, which stay as they
+   *  are once the voxel is full. Orientation is arbitrary. */
+  std::optional<Eigen::Vector3d> local_normal(const Eigen::Vector3d& point,
+                                              std::size_t k = 10,
+                                              double min_planarity = 0.5) const;
+
   double voxel_size_;
   double inv_voxel_size_;
   double clipping_distance_;

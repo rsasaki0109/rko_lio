@@ -46,6 +46,7 @@
 // ros
 #include <geometry_msgs/msg/accel_stamped.hpp>
 #include <geometry_msgs/msg/accel_with_covariance_stamped.hpp>
+#include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/node.hpp>
 #include <rclcpp/node_options.hpp>
@@ -204,6 +205,9 @@ public:
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr frame_publisher;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr map_publisher;
   rclcpp::Publisher<geometry_msgs::msg::AccelStamped>::SharedPtr lidar_accel_publisher;
+  // With point_to_plane_diagnostics: each registered scan's sector consistency on
+  // rko_lio/sector_consistency (vector.x the disagreement [m], vector.y the sector, -1 for none).
+  rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr sector_consistency_publisher;
 
   // map publish thread
   std::jthread map_publish_thead;

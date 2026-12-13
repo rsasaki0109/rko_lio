@@ -41,26 +41,70 @@
 #include <Eigen/Core>
 #include <sophus/se3.hpp>
 
+#include <array>
 #include <cstddef>
 #include <vector>
 
 namespace rko_lio::core {
+
+/** Azimuth sectors of the scan for the sector consistency check. */
+inline constexpr std::size_t kConsistencySectors = 4;
+
+/** Translation-only point-to-plane sums of one azimuth sector: sum of n n^T and of n r, with r the
+ *  signed distance of the placed point from its map point along the map normal n (world frame). */
+struct SectorSums {
+  Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
+  Eigen::Vector3d b = Eigen::Vector3d::Zero();
+  std::size_t count = 0;
+};
 
 struct PointToPlaneHessian {
   /** Mean of J^T J over the correspondences with a map normal; zero when there is none. */
   Eigen::Matrix<double, 6, 6> H = Eigen::Matrix<double, 6, 6>::Zero();
   /** Correspondences that contributed. */
   std::size_t correspondences = 0;
+  /** The same correspondences by azimuth sector of the scan point (sector_of_points). */
+  std::array<SectorSums, kConsistencySectors> sectors{};
 };
+
+/** How far one sector's translation correction disagrees with the rest of the scan's. */
+struct SectorConsistency {
+  /** Metres, along the directions the two sides' combined information observes; 0 when no
+   *  sector has enough points on both sides. */
+  double disagreement = 0.0;
+  /** The sector with the largest disagreement, -1 when none. When only two sectors observe the
+   *  direction in question, both disagree with the rest by the same amount and either is named. */
+  int sector = -1;
+};
+
+/** Sector (0 .. kConsistencySectors - 1) of each point by its azimuth in the scan frame: equal
+ *  angles when the points cover more than 270 degrees, else equal point counts (a forward-looking
+ *  LiDAR would leave most angular sectors empty). */
+std::vector<unsigned char> sector_of_points(const std::vector<Eigen::Vector3d>& points);
+
+/** For each sector s with at least `min_points` correspondences, and as many in the rest r of the
+ *  scan: the translation corrections delta = -H^-1 b of both, and their difference along the
+ *  eigenvectors of A = (H_s^-1 + H_r^-1)^-1 whose eigenvalue is at least `min_information_share`
+ *  of the largest. Directions neither side observes (a corridor's axis) are left out: their
+ *  corrections are noise. A moving object that fills part of the scan pulls its sector one way
+ *  and the static scene another. */
+SectorConsistency sector_consistency(const PointToPlaneHessian& hessian,
+                                     double min_information_share = 0.02,
+                                     std::size_t min_points = 100);
 
 /** Point-to-plane Hessian of `points` (scan frame) placed by `pose` against `map`, whose per-voxel
  *  normals must be maintained (VoxelHashMap::set_maintain_normals). A point contributes when its
  *  nearest map point is closer than `max_correspondence_distance` and that point's voxel has a
- *  normal. Computed in parallel over fixed chunks of points that are summed in a fixed order, so
- *  the result is the same with any number of threads. */
+ *  normal. Also fills the per-sector sums for sector_consistency, from the points closer than
+ *  `sector_max_correspondence_distance` (if positive; else `max_correspondence_distance`), with
+ *  the normal of the map points nearest the neighbour (VoxelHashMap::local_normal): the points
+ *  that disagree are those a tight ICP gate drops, and a full voxel's normal stays that of its
+ *  first points, which on a moving object's trail are the wrong ones. Computed in parallel over fixed chunks of points that are summed in a fixed order,
+ *  so the result is the same with any number of threads. */
 PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& points,
                                            const Sophus::SE3d& pose,
                                            const VoxelHashMap& map,
-                                           double max_correspondence_distance);
+                                           double max_correspondence_distance,
+                                           double sector_max_correspondence_distance = 0.0);
 
 } // namespace rko_lio::core

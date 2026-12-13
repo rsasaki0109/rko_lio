@@ -38,6 +38,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <optional>
 #include <sophus/se3.hpp>
 #include <tbb/blocked_range.h>
@@ -322,6 +323,62 @@ std::tuple<Eigen::Vector3d, double> VoxelHashMap::get_closest_neighbor(const Eig
                                        ? std::numeric_limits<double>::max()
                                        : std::sqrt(closest_squared_distance);
   return std::make_tuple(closest_neighbor, closest_distance);
+}
+
+std::optional<Eigen::Vector3d> VoxelHashMap::local_normal(const Eigen::Vector3d& point,
+                                                          const std::size_t k,
+                                                          const double min_planarity) const {
+  if (k < 3) {
+    return std::nullopt;
+  }
+  // The points of the 3x3x3 voxels with their squared distances, in a fixed order (the shifts').
+  std::vector<std::pair<double, Eigen::Vector3d>> candidates;
+  const Voxel voxel = point_to_voxel(point, inv_voxel_size_);
+  for (const Voxel& shift : shifts) {
+    const Voxel around = voxel + shift;
+    const auto collect = [&](const auto& points) {
+      for (std::size_t i = 0; i < points.count; ++i) {
+        const Eigen::Vector3d p = points[i];
+        candidates.emplace_back((p - point).squaredNorm(), p);
+      }
+    };
+    if (compact_points_) {
+      if (const auto search = compact_map_.find(around); search != compact_map_.end()) {
+        collect(CompactPoints{search.value().data(), search.value().size(), corner(around)});
+      }
+    } else if (const auto search = map_.find(around); search != map_.end()) {
+      collect(DoublePoints{search.value().data(), search.value().size()});
+    }
+  }
+  if (candidates.size() < k) {
+    return std::nullopt;
+  }
+  // Ties are broken by the order above, so the result does not depend on the sort's internals.
+  std::vector<std::size_t> order(candidates.size());
+  for (std::size_t i = 0; i < order.size(); ++i) {
+    order[i] = i;
+  }
+  std::partial_sort(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(k), order.end(),
+                    [&](const std::size_t a, const std::size_t b) {
+                      return candidates[a].first < candidates[b].first ||
+                             (candidates[a].first == candidates[b].first && a < b);
+                    });
+  Eigen::Vector3d mean = Eigen::Vector3d::Zero();
+  for (std::size_t i = 0; i < k; ++i) {
+    mean += candidates[order[i]].second;
+  }
+  mean /= static_cast<double>(k);
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+  for (std::size_t i = 0; i < k; ++i) {
+    const Eigen::Vector3d d = candidates[order[i]].second - mean;
+    covariance += d * d.transpose();
+  }
+  const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(covariance);
+  const Eigen::Vector3d& eigenvalues = solver.eigenvalues(); // ascending
+  if (!(eigenvalues(2) > 0.0) || (eigenvalues(1) - eigenvalues(0)) < min_planarity * eigenvalues(2)) {
+    return std::nullopt;
+  }
+  return Eigen::Vector3d(solver.eigenvectors().col(0));
 }
 
 void VoxelHashMap::add_points(const std::vector<Eigen::Vector3d>& points) {

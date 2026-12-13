@@ -122,6 +122,11 @@ struct IcpDiagnostics {
   bool plane_computed = false;
   Eigen::Matrix6d plane_H = Eigen::Matrix6d::Zero();
   std::size_t plane_correspondences = 0;
+  /** Sector consistency of the same correspondences (point_to_plane_diagnostics.hpp): how far one
+   *  azimuth sector's translation correction disagrees with the rest [m], and that sector (-1 when
+   *  no sector had enough points). */
+  double plane_sector_disagreement = 0.0;
+  int plane_sector = -1;
 };
 
 struct DegeneracyPersistenceDiagnosticsSample {
