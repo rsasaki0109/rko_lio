@@ -95,12 +95,16 @@ SectorConsistency sector_consistency(const PointToPlaneHessian& hessian,
 /** Point-to-plane Hessian of `points` (scan frame) placed by `pose` against `map`, whose per-voxel
  *  normals must be maintained (VoxelHashMap::set_maintain_normals). A point contributes when its
  *  nearest map point is closer than `max_correspondence_distance` and that point's voxel has a
- *  normal. Also fills the per-sector sums for sector_consistency. Computed in parallel over fixed
- *  chunks of points that are summed in a fixed order, so the result is the same with any number
- *  of threads. */
+ *  normal. Also fills the per-sector sums for sector_consistency, from the points closer than
+ *  `sector_max_correspondence_distance` (if positive; else `max_correspondence_distance`). The
+ *  sector check needs a wider gate than a tight ICP one: the points that disagree are the ones
+ *  that gate drops (with 0.25 m, a truck beside the robot reads less than half of what it reads
+ *  with 0.5 m). Computed in parallel over fixed chunks of points that are summed in a fixed order,
+ *  so the result is the same with any number of threads. */
 PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& points,
                                            const Sophus::SE3d& pose,
                                            const VoxelHashMap& map,
-                                           double max_correspondence_distance);
+                                           double max_correspondence_distance,
+                                           double sector_max_correspondence_distance = 0.0);
 
 } // namespace rko_lio::core

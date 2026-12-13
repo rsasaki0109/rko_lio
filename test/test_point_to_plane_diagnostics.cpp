@@ -145,9 +145,11 @@ TEST(PointToPlaneHessian, SameResultWithAnyNumberOfThreads) {
 
 // The scene in a map, and a scan of it from a sensor at (0, 0, 1.5) whose points in the sector
 // around +x (azimuth within 45 degrees) are moved by `front_shift` (sensor frame), as if what is
-// ahead had moved.
+// ahead had moved. `gate` and `sector_gate` are point_to_plane_hessian's two correspondence gates.
 PointToPlaneHessian hessian_with_moved_front(const std::vector<Eigen::Vector3d>& scene,
-                                             const Eigen::Vector3d& front_shift) {
+                                             const Eigen::Vector3d& front_shift,
+                                             const double gate = 0.5,
+                                             const double sector_gate = 0.0) {
   const Eigen::Vector3d offset(0.13, 0.07, 0.11);
   std::vector<Eigen::Vector3d> world;
   world.reserve(scene.size());
@@ -169,7 +171,7 @@ PointToPlaneHessian hessian_with_moved_front(const std::vector<Eigen::Vector3d>&
     }
     scan.push_back(p);
   }
-  return point_to_plane_hessian(scan, Sophus::SE3d(Sophus::SO3d(), sensor + offset), map, 0.5);
+  return point_to_plane_hessian(scan, Sophus::SE3d(Sophus::SO3d(), sensor + offset), map, gate, sector_gate);
 }
 
 TEST(SectorConsistency, ARoomSeenWhereItIsAgreesWithItself) {
@@ -191,6 +193,18 @@ TEST(SectorConsistency, ASectorThatMovedDisagreesByItsShift) {
   // Only the walls ahead and behind observe x, so the front sector against the rest and the back
   // sector against the rest disagree by the same amount: either may be named.
   EXPECT_TRUE(consistency.sector == 0 || consistency.sector == 2) << consistency.sector;
+}
+
+TEST(SectorConsistency, AWiderSectorGateKeepsWhatATightIcpGateDrops) {
+  // The end wall ahead moved 35 cm: beyond a 0.25 m gate, whose sector sums then miss it.
+  const Eigen::Vector3d shift(0.35, 0.0, 0.0);
+  const PointToPlaneHessian tight = hessian_with_moved_front(corridor(4.0, true), shift, 0.25);
+  EXPECT_LT(sector_consistency(tight).disagreement, 0.1);
+  const PointToPlaneHessian wide = hessian_with_moved_front(corridor(4.0, true), shift, 0.25, 0.5);
+  EXPECT_NEAR(sector_consistency(wide).disagreement, 0.35, 0.07);
+  // The Hessian itself keeps the ICP's gate.
+  EXPECT_EQ(wide.correspondences, tight.correspondences);
+  EXPECT_TRUE(wide.H == tight.H);
 }
 
 TEST(SectorConsistency, AShiftAlongACorridorsAxisIsNotCounted) {

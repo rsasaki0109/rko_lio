@@ -121,9 +121,10 @@ SectorConsistency sector_consistency(const PointToPlaneHessian& hessian,
 }
 
 PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& points,
-                                                  const Sophus::SE3d& pose,
-                                                  const VoxelHashMap& map,
-                                                  const double max_correspondence_distance) {
+                                           const Sophus::SE3d& pose,
+                                           const VoxelHashMap& map,
+                                           const double max_correspondence_distance,
+                                           const double sector_max_correspondence_distance) {
   // Fixed chunks of points are summed in parallel, then the chunk sums in chunk order: the result
   // depends neither on the number of threads nor on their timing.
   constexpr std::size_t kChunkPoints = 256;
@@ -131,6 +132,9 @@ PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& p
   std::vector<PointToPlaneHessian> partial(chunks);
   const Eigen::Vector3d centre = pose.translation();
   const std::vector<unsigned char> sector = sector_of_points(points);
+  const double sector_gate =
+      sector_max_correspondence_distance > 0.0 ? sector_max_correspondence_distance : max_correspondence_distance;
+  const double gate = std::max(max_correspondence_distance, sector_gate);
   tbb::parallel_for(tbb::blocked_range<std::size_t>{0, chunks}, [&](const tbb::blocked_range<std::size_t>& r) {
     for (std::size_t chunk = r.begin(); chunk != r.end(); ++chunk) {
       PointToPlaneHessian& sum = partial[chunk];
@@ -138,22 +142,26 @@ PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& p
       for (std::size_t i = chunk * kChunkPoints; i < last; ++i) {
         const Eigen::Vector3d world = pose * points[i];
         const auto [neighbor, distance] = map.get_closest_neighbor(world);
-        if (!(distance < max_correspondence_distance)) {
+        if (!(distance < gate)) {
           continue;
         }
         const auto normal = map.voxel_normal(neighbor);
         if (!normal.has_value()) {
           continue;
         }
-        Eigen::Matrix<double, 6, 1> J;
-        J.head<3>() = *normal;
-        J.tail<3>() = (world - centre).cross(*normal);
-        sum.H.noalias() += J * J.transpose();
-        ++sum.correspondences;
-        SectorSums& part = sum.sectors[sector[i]];
-        part.H.noalias() += *normal * normal->transpose();
-        part.b += *normal * normal->dot(world - neighbor);
-        ++part.count;
+        if (distance < max_correspondence_distance) {
+          Eigen::Matrix<double, 6, 1> J;
+          J.head<3>() = *normal;
+          J.tail<3>() = (world - centre).cross(*normal);
+          sum.H.noalias() += J * J.transpose();
+          ++sum.correspondences;
+        }
+        if (distance < sector_gate) {
+          SectorSums& part = sum.sectors[sector[i]];
+          part.H.noalias() += *normal * normal->transpose();
+          part.b += *normal * normal->dot(world - neighbor);
+          ++part.count;
+        }
       }
     }
   });

@@ -2756,7 +2756,8 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
                                                  persistent_direction, degeneracy_intervention_count};
     if (config.point_to_plane_diagnostics) {
       const PointToPlaneHessian plane =
-          point_to_plane_hessian(preproc_result.keypoints, lidar_state.pose, map, config.max_correspondence_distance);
+          point_to_plane_hessian(preproc_result.keypoints, lidar_state.pose, map, config.max_correspondence_distance,
+                                 config.sector_consistency_max_correspondence_distance);
       lidar_state.icp_diagnostics->plane_computed = true;
       lidar_state.icp_diagnostics->plane_H = plane.H;
       lidar_state.icp_diagnostics->plane_correspondences = plane.correspondences;

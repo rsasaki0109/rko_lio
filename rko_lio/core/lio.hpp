@@ -669,6 +669,11 @@ public:
      *  per-voxel normals in the map but changes no estimate. */
     bool point_to_plane_diagnostics = false;
 
+    /** Correspondence gate (m) of the sector consistency check that point_to_plane_diagnostics
+     *  reports; 0 uses max_correspondence_distance. Wider than a tight ICP gate on purpose: the
+     *  points a moving object makes disagree are the ones that gate would drop. */
+    double sector_consistency_max_correspondence_distance = 0.5;
+
     /** Correspondence weight boost for a fully axis-aligned surface normal. */
     double localizability_boost = 30.0;
 
