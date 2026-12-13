@@ -34,6 +34,19 @@
 #include <vector>
 
 namespace rko_lio::core {
+namespace {
+// Squared distance summed as x, then y, then z. Eigen's squaredNorm() may sum the three terms in
+// another order when it vectorises (it does in WebAssembly with SIMD), which changes the last bit;
+// the samplers compare these distances, and in a voxel with two points the two distances to the
+// mean are equal but for that bit, so the order must be the same on every platform.
+inline double squared_distance(const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
+  const double dx = a.x() - b.x();
+  const double dy = a.y() - b.y();
+  const double dz = a.z() - b.z();
+  return dx * dx + dy * dy + dz * dz;
+}
+} // namespace
+
 // if you need even better runtime-performance, consider using Luca Lobefaro's version of one cycle downsampling here:
 // https://github.com/PRBonn/kiss-icp/pull/347
 // although it does lead to worse odometry performance in certain situations
@@ -64,15 +77,15 @@ std::vector<Eigen::Vector3d> voxel_down_sample_centered(const std::vector<Eigen:
   for (const auto& point : frame) {
     const Eigen::Vector3i voxel = point_to_voxel(point, inv_voxel_size);
     const Eigen::Vector3d centre = (voxel.cast<double>() + Eigen::Vector3d::Constant(0.5)) * voxel_size;
-    const double squared_distance = (point - centre).squaredNorm();
+    const double point_distance = squared_distance(point, centre);
     const auto [it, inserted] = slot_of_voxel.try_emplace(voxel, frame_downsampled.size());
     if (inserted) {
       frame_downsampled.emplace_back(point);
-      squared_distance_to_centre.push_back(squared_distance);
-    } else if (squared_distance < squared_distance_to_centre[it->second]) {
+      squared_distance_to_centre.push_back(point_distance);
+    } else if (point_distance < squared_distance_to_centre[it->second]) {
       // strict: of two points equally central, the first one seen stays
       frame_downsampled[it->second] = point;
-      squared_distance_to_centre[it->second] = squared_distance;
+      squared_distance_to_centre[it->second] = point_distance;
     }
   }
   return frame_downsampled;
@@ -130,9 +143,9 @@ std::vector<Eigen::Vector3d> voxel_down_sample_near_mean(const std::vector<Eigen
     const Eigen::Vector3d mean = sum / static_cast<double>(count[slot]);
     double best = std::numeric_limits<double>::infinity();
     for (auto it = first; it != last; ++it) {
-      const double squared_distance = (frame[*it] - mean).squaredNorm();
-      if (squared_distance < best) {
-        best = squared_distance;
+      const double point_distance = squared_distance(frame[*it], mean);
+      if (point_distance < best) {
+        best = point_distance;
         frame_downsampled[slot] = frame[*it];
       }
     }
