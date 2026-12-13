@@ -38,16 +38,17 @@ These show up under the top level of a Python config and as ROS launch arguments
   Disabling this for sparse sensors, like a VLP-16 compared to an Ouster-128, can potentially improve results.
   Indoor scenes can also see an improvement by disabling this.
 
-- **legacy_voxel_downsample** (`bool`, default ``False``)
+- **legacy_voxel_downsample** (`bool`, default ``True``)
 
-  Uses the unordered-map voxel sampler from before v0.3 for every downsampling
-  pass. In double-downsample mode this restores both the map input and the ICP
-  keypoint selection.
+  Uses the unordered-map voxel sampler for every downsampling pass, the sampler
+  upstream rko_lio has used since v0.3.0 (PRBonn/rko_lio#141 reverted the
+  hash-sorted sampler as "not a 1-1 improvement"). In double-downsample mode this
+  sets both the map input and the ICP keypoint selection.
 
-  Ordering and the representatives selected by the second pass can change the
-  accumulated trajectory. Keep the modern default unless a dataset-specific
-  profile has measured a regression and records the compatibility setting in
-  its benchmark provenance.
+  ``False`` selects the input-order / hash-sorted samplers. On KITTI raw
+  2011_09_30_drive_0018 (odometry 05, 2.2 km) with otherwise identical settings,
+  ``False`` gives 3.46 m APE against the OXTS ground truth and ``True`` 2.19 m
+  (upstream rko_lio 0.4.3: 2.36 m).
 
 - **icp_keypoint_voxel_multiplier** (`float`, default ``1.5``)
 

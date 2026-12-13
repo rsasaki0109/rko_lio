@@ -232,8 +232,10 @@ public:
     /** Enable double downsampling. */
     bool double_downsample = true;
 
-    /** Preserve the complete pre-v0.3 voxel sampling pipeline. */
-    bool legacy_voxel_downsample = false;
+    /** Unordered-map voxel sampling in every pass, as upstream rko_lio has used since v0.3.0
+    (PRBonn/rko_lio#141 reverted the sorted sampler). False selects the input-order /
+    hash-sorted samplers, which drift more on KITTI raw. */
+    bool legacy_voxel_downsample = true;
 
     /** Deskew rotation from the integrated gyro samples. When false, the rotation uses the
      * interval's mean angular velocity, as before rko_lio #14. */

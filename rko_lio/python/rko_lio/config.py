@@ -128,8 +128,9 @@ class LIOConfig:
         Max expected IMU jerk (m/s^3).
     double_downsample : bool, default True
         Double downsamples the incoming scan before registering. Disabling for sparse LiDARs may improve results.
-    legacy_voxel_downsample : bool, default False
-        Restore the complete pre-v0.3 voxel sampling pipeline for compatibility.
+    legacy_voxel_downsample : bool, default True
+        Unordered-map voxel sampling in every pass, as upstream rko_lio uses since v0.3.0.
+        False selects the input-order / hash-sorted samplers.
     samplewise_gyro_deskew : bool, default True
         Deskew rotation from the integrated gyro samples. When False, use the interval's mean angular velocity.
     samplewise_gyro_prediction : bool, default False
@@ -153,7 +154,7 @@ class LIOConfig:
     initialization_phase: bool = False
     max_expected_jerk: float = 3.0
     double_downsample: bool = True
-    legacy_voxel_downsample: bool = False
+    legacy_voxel_downsample: bool = True
     samplewise_gyro_deskew: bool = True
     samplewise_gyro_prediction: bool = False
     icp_keypoint_voxel_multiplier: float = 1.5
