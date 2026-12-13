@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <tuple>
 
 namespace rko_lio::core {
 
@@ -135,13 +136,20 @@ PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& p
   const double sector_gate =
       sector_max_correspondence_distance > 0.0 ? sector_max_correspondence_distance : max_correspondence_distance;
   const double gate = std::max(max_correspondence_distance, sector_gate);
+  // The 3x3x3 search finds the nearest point exactly when it is closer than one voxel. A wider gate
+  // needs the widened search, done only for the points the first one leaves farther than that.
+  const double voxel_size = map.voxel_size_;
+  const int wide_radius = std::max(1, static_cast<int>(std::ceil(gate / std::max(voxel_size, 1e-6))));
   tbb::parallel_for(tbb::blocked_range<std::size_t>{0, chunks}, [&](const tbb::blocked_range<std::size_t>& r) {
     for (std::size_t chunk = r.begin(); chunk != r.end(); ++chunk) {
       PointToPlaneHessian& sum = partial[chunk];
       const std::size_t last = std::min(points.size(), (chunk + 1) * kChunkPoints);
       for (std::size_t i = chunk * kChunkPoints; i < last; ++i) {
         const Eigen::Vector3d world = pose * points[i];
-        const auto [neighbor, distance] = map.get_closest_neighbor(world);
+        auto [neighbor, distance] = map.get_closest_neighbor(world);
+        if (wide_radius > 1 && !(distance < voxel_size)) {
+          std::tie(neighbor, distance) = map.get_closest_neighbor(world, wide_radius);
+        }
         if (!(distance < gate)) {
           continue;
         }

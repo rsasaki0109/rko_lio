@@ -149,14 +149,15 @@ TEST(PointToPlaneHessian, SameResultWithAnyNumberOfThreads) {
 PointToPlaneHessian hessian_with_moved_front(const std::vector<Eigen::Vector3d>& scene,
                                              const Eigen::Vector3d& front_shift,
                                              const double gate = 0.5,
-                                             const double sector_gate = 0.0) {
+                                             const double sector_gate = 0.0,
+                                             const double map_voxel = 0.5) {
   const Eigen::Vector3d offset(0.13, 0.07, 0.11);
   std::vector<Eigen::Vector3d> world;
   world.reserve(scene.size());
   for (const auto& p : scene) {
     world.push_back(p + offset);
   }
-  VoxelHashMap map(0.5, 1000.0, 20);
+  VoxelHashMap map(map_voxel, 1000.0, 20);
   map.set_maintain_normals(true);
   map.add_points(world);
   const Eigen::Vector3d sensor(0.0, 0.0, 1.5);
@@ -196,12 +197,13 @@ TEST(SectorConsistency, ASectorThatMovedDisagreesByItsShift) {
 }
 
 TEST(SectorConsistency, AWiderSectorGateKeepsWhatATightIcpGateDrops) {
-  // The end wall ahead moved 35 cm: beyond a 0.25 m gate, whose sector sums then miss it.
-  const Eigen::Vector3d shift(0.35, 0.0, 0.0);
-  const PointToPlaneHessian tight = hessian_with_moved_front(corridor(4.0, true), shift, 0.25);
+  // The end wall ahead moved 45 cm: beyond a 0.25 m gate, whose sector sums then miss it. With
+  // 0.2 m voxels the 3x3x3 search reaches 0.4 m at most, so the wide gate needs the widened one.
+  const Eigen::Vector3d shift(0.45, 0.0, 0.0);
+  const PointToPlaneHessian tight = hessian_with_moved_front(corridor(4.0, true), shift, 0.25, 0.0, 0.2);
   EXPECT_LT(sector_consistency(tight).disagreement, 0.1);
-  const PointToPlaneHessian wide = hessian_with_moved_front(corridor(4.0, true), shift, 0.25, 0.5);
-  EXPECT_NEAR(sector_consistency(wide).disagreement, 0.35, 0.07);
+  const PointToPlaneHessian wide = hessian_with_moved_front(corridor(4.0, true), shift, 0.25, 0.6, 0.2);
+  EXPECT_NEAR(sector_consistency(wide).disagreement, 0.45, 0.07);
   // The Hessian itself keeps the ICP's gate.
   EXPECT_EQ(wide.correspondences, tight.correspondences);
   EXPECT_TRUE(wide.H == tight.H);
