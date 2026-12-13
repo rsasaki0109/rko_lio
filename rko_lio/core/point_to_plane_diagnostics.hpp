@@ -56,33 +56,11 @@ struct PointToPlaneHessian {
 /** Point-to-plane Hessian of `points` (scan frame) placed by `pose` against `map`, whose per-voxel
  *  normals must be maintained (VoxelHashMap::set_maintain_normals). A point contributes when its
  *  nearest map point is closer than `max_correspondence_distance` and that point's voxel has a
- *  normal. Serial, so the sum is the same on every run. */
-inline PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& points,
-                                                  const Sophus::SE3d& pose,
-                                                  const VoxelHashMap& map,
-                                                  const double max_correspondence_distance) {
-  PointToPlaneHessian result;
-  const Eigen::Vector3d centre = pose.translation();
-  for (const Eigen::Vector3d& point : points) {
-    const Eigen::Vector3d world = pose * point;
-    const auto [neighbor, distance] = map.get_closest_neighbor(world);
-    if (!(distance < max_correspondence_distance)) {
-      continue;
-    }
-    const auto normal = map.voxel_normal(neighbor);
-    if (!normal.has_value()) {
-      continue;
-    }
-    Eigen::Matrix<double, 6, 1> J;
-    J.head<3>() = *normal;
-    J.tail<3>() = (world - centre).cross(*normal);
-    result.H.noalias() += J * J.transpose();
-    ++result.correspondences;
-  }
-  if (result.correspondences > 0) {
-    result.H /= static_cast<double>(result.correspondences);
-  }
-  return result;
-}
+ *  normal. Computed in parallel over fixed chunks of points that are summed in a fixed order, so
+ *  the result is the same with any number of threads. */
+PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& points,
+                                           const Sophus::SE3d& pose,
+                                           const VoxelHashMap& map,
+                                           double max_correspondence_distance);
 
 } // namespace rko_lio::core

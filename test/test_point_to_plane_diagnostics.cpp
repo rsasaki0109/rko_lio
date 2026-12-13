@@ -8,6 +8,7 @@
 
 #include <Eigen/Eigenvalues>
 #include <sophus/se3.hpp>
+#include <tbb/global_control.h>
 
 #include <cmath>
 #include <vector>
@@ -116,6 +117,21 @@ TEST(PointToPlaneHessian, EmptyWithoutNormals) {
   const PointToPlaneHessian result = point_to_plane_hessian({Eigen::Vector3d(0.0, 1.5, 1.0)}, Sophus::SE3d(), map, 0.5);
   EXPECT_EQ(result.correspondences, 0U);
   EXPECT_TRUE(result.H.isZero(0.0));
+}
+
+TEST(PointToPlaneHessian, SameResultWithAnyNumberOfThreads) {
+  const std::vector<Eigen::Vector3d> scene = corridor(30.0, true);
+  PointToPlaneHessian single;
+  {
+    const tbb::global_control one(tbb::global_control::max_allowed_parallelism, 1);
+    single = hessian_at(scene, Eigen::Vector3d::Zero());
+  }
+  ASSERT_GT(single.correspondences, 1000U);
+  for (int run = 0; run < 3; ++run) {
+    const PointToPlaneHessian parallel = hessian_at(scene, Eigen::Vector3d::Zero());
+    EXPECT_EQ(parallel.correspondences, single.correspondences);
+    EXPECT_TRUE(parallel.H == single.H); // bitwise: fixed chunks, summed in chunk order
+  }
 }
 
 } // namespace

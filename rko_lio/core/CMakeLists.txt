@@ -42,6 +42,7 @@ compat_target_sources(
           voxel_down_sample.cpp
           process_timestamps.cpp
           preprocess_scan.cpp
+          point_to_plane_diagnostics.cpp
   PUBLIC
   FILE_SET
   HEADERS
