@@ -235,6 +235,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["relocalization_min_pose_separation"] = nlohmann_json_t.relocalization_min_pose_separation;
   nlohmann_json_j["relocalization_max_iterations"] = nlohmann_json_t.relocalization_max_iterations;
   nlohmann_json_j["legacy_voxel_downsample"] = nlohmann_json_t.legacy_voxel_downsample;
+  nlohmann_json_j["centered_voxel_downsample"] = nlohmann_json_t.centered_voxel_downsample;
   nlohmann_json_j["samplewise_gyro_deskew"] = nlohmann_json_t.samplewise_gyro_deskew;
   nlohmann_json_j["samplewise_gyro_prediction"] = nlohmann_json_t.samplewise_gyro_prediction;
   nlohmann_json_j["start_standstill_radius"] = nlohmann_json_t.start_standstill_radius;
@@ -422,6 +423,8 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("relocalization_max_iterations").get_to(nlohmann_json_t.relocalization_max_iterations);
   nlohmann_json_t.legacy_voxel_downsample =
       nlohmann_json_j.value("legacy_voxel_downsample", nlohmann_json_t.legacy_voxel_downsample);
+  nlohmann_json_t.centered_voxel_downsample =
+      nlohmann_json_j.value("centered_voxel_downsample", nlohmann_json_t.centered_voxel_downsample);
   nlohmann_json_t.samplewise_gyro_deskew =
       nlohmann_json_j.value("samplewise_gyro_deskew", nlohmann_json_t.samplewise_gyro_deskew);
   nlohmann_json_t.samplewise_gyro_prediction =

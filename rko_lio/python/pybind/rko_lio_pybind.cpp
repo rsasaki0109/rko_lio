@@ -72,6 +72,7 @@ PYBIND11_MODULE(rko_lio_pybind, m) {
       .def_readwrite("max_expected_jerk", &LIO::Config::max_expected_jerk)
       .def_readwrite("double_downsample", &LIO::Config::double_downsample)
       .def_readwrite("legacy_voxel_downsample", &LIO::Config::legacy_voxel_downsample)
+      .def_readwrite("centered_voxel_downsample", &LIO::Config::centered_voxel_downsample)
       .def_readwrite("samplewise_gyro_deskew", &LIO::Config::samplewise_gyro_deskew)
       .def_readwrite("samplewise_gyro_prediction", &LIO::Config::samplewise_gyro_prediction)
       .def_readwrite("icp_keypoint_voxel_multiplier", &LIO::Config::icp_keypoint_voxel_multiplier)

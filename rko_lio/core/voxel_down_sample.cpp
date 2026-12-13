@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <tsl/robin_map.h>
 #include <tsl/robin_set.h>
 #include <unordered_map>
 #include <utility>
@@ -45,6 +46,32 @@ std::vector<Eigen::Vector3d> voxel_down_sample(const std::vector<Eigen::Vector3d
   for (const auto& point : frame) {
     if (seen.insert(point_to_voxel(point, inv_voxel_size)).second) {
       frame_downsampled.emplace_back(point);
+    }
+  }
+  return frame_downsampled;
+}
+
+std::vector<Eigen::Vector3d> voxel_down_sample_centered(const std::vector<Eigen::Vector3d>& frame,
+                                                        const double voxel_size) {
+  const double inv_voxel_size = 1.0 / voxel_size;
+  tsl::robin_map<Eigen::Vector3i, std::size_t, VoxelHash> slot_of_voxel;
+  slot_of_voxel.reserve(frame.size());
+  std::vector<Eigen::Vector3d> frame_downsampled;
+  std::vector<double> squared_distance_to_centre;
+  frame_downsampled.reserve(frame.size());
+  squared_distance_to_centre.reserve(frame.size());
+  for (const auto& point : frame) {
+    const Eigen::Vector3i voxel = point_to_voxel(point, inv_voxel_size);
+    const Eigen::Vector3d centre = (voxel.cast<double>() + Eigen::Vector3d::Constant(0.5)) * voxel_size;
+    const double squared_distance = (point - centre).squaredNorm();
+    const auto [it, inserted] = slot_of_voxel.try_emplace(voxel, frame_downsampled.size());
+    if (inserted) {
+      frame_downsampled.emplace_back(point);
+      squared_distance_to_centre.push_back(squared_distance);
+    } else if (squared_distance < squared_distance_to_centre[it->second]) {
+      // strict: of two points equally central, the first one seen stays
+      frame_downsampled[it->second] = point;
+      squared_distance_to_centre[it->second] = squared_distance;
     }
   }
   return frame_downsampled;
