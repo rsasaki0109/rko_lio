@@ -134,6 +134,9 @@ class LIOConfig:
     centered_voxel_downsample : bool, default True
         In every downsampling pass keep the point closest to each voxel's centre. Independent
         of the input order and of the platform.
+    near_mean_map_downsample : bool, default True
+        With double_downsample, the first pass (the scan that goes into the map) keeps the point
+        closest to the mean of each voxel's points. The keypoint pass is unchanged.
     samplewise_gyro_deskew : bool, default True
         Deskew rotation from the integrated gyro samples. When False, use the interval's mean angular velocity.
     samplewise_gyro_prediction : bool, default False
@@ -159,6 +162,7 @@ class LIOConfig:
     double_downsample: bool = True
     legacy_voxel_downsample: bool = False
     centered_voxel_downsample: bool = True
+    near_mean_map_downsample: bool = True
     samplewise_gyro_deskew: bool = True
     samplewise_gyro_prediction: bool = False
     icp_keypoint_voxel_multiplier: float = 1.5

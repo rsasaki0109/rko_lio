@@ -147,6 +147,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       params.declare<bool>("legacy_voxel_downsample", config.lio.legacy_voxel_downsample);
   config.lio.centered_voxel_downsample =
       params.declare<bool>("centered_voxel_downsample", config.lio.centered_voxel_downsample);
+  config.lio.near_mean_map_downsample =
+      params.declare<bool>("near_mean_map_downsample", config.lio.near_mean_map_downsample);
   config.lio.samplewise_gyro_deskew =
       params.declare<bool>("samplewise_gyro_deskew", config.lio.samplewise_gyro_deskew);
   config.lio.samplewise_gyro_prediction =

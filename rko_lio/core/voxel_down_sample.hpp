@@ -44,6 +44,15 @@ std::vector<Eigen::Vector3d> voxel_down_sample_legacy(const std::vector<Eigen::V
 std::vector<Eigen::Vector3d> voxel_down_sample_centered(const std::vector<Eigen::Vector3d>& frame,
                                                         const double voxel_size);
 
+// Keeps, in each voxel, the point closest to the mean of the voxel's points; the voxels are emitted
+// in the order they are first seen in the input. Unlike the centre of the voxel, the mean follows the
+// surface the points lie on, so the representative is a typical point of that surface rather than
+// the one that happens to be near an arbitrary grid position. Each voxel's points are put in
+// coordinate order before the mean is summed, and of two points equally close the first in that
+// order stays, so the representatives depend neither on the input order nor on the platform.
+std::vector<Eigen::Vector3d> voxel_down_sample_near_mean(const std::vector<Eigen::Vector3d>& frame,
+                                                         const double voxel_size);
+
 // like voxel_down_sample but output sorted by hash(voxel). used when the output feeds another downsample pass.
 // the spatial hash scatters adjacent voxels far apart, so the next pass's first-write-wins per voxel sees a
 // diverse pick of points instead of one biased by the lidar sweep order, essentially breaking that regular pattern.

@@ -61,6 +61,21 @@ These show up under the top level of a Python config and as ROS launch arguments
   drive 0027 (odometry 07) it is 0.60 m with ``False`` and 0.48 m with ``True``
   (upstream rko_lio 0.4.3: 2.36 m and 0.56 m).
 
+- **near_mean_map_downsample** (`bool`, default ``True``)
+
+  With ``double_downsample``, the first pass (the half-voxel scan that goes into
+  the map, and the points the keypoints are then picked from) keeps the point
+  closest to the mean of each voxel's points instead of the one closest to the
+  voxel's centre. The mean follows the surface the points lie on, so the
+  representative is a typical point of it. The keypoint pass still follows
+  ``centered_voxel_downsample``. Independent of the input order and of the
+  platform; ``legacy_voxel_downsample`` takes precedence.
+
+  On the KITTI runs above, APE goes from 2.51 m to 2.41 m (odometry 05) and from
+  0.48 m to 0.47 m (odometry 07). Taking the mean itself instead of the nearest
+  point is worse (2.62 m / 0.65 m), as is using the nearest-to-mean point in the
+  keypoint pass too (2.83 m on 05).
+
 - **icp_keypoint_voxel_multiplier** (`float`, default ``1.5``)
 
   Voxel-size multiplier for the ICP keypoint pass in double-downsample mode.

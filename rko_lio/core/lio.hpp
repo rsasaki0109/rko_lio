@@ -240,6 +240,12 @@ public:
     platform-independent). False selects the hash-sorted / input-order samplers. */
     bool centered_voxel_downsample = true;
 
+    /** With double_downsample, the first pass (the scan that goes into the map, and the points the
+    keypoints are picked from) keeps the point closest to the mean of each voxel's points instead of
+    the centred / hash-sorted choice. The keypoint pass is unchanged. Order- and platform-independent.
+    legacy_voxel_downsample takes precedence. */
+    bool near_mean_map_downsample = true;
+
     /** Deskew rotation from the integrated gyro samples. When false, the rotation uses the
      * interval's mean angular velocity, as before rko_lio #14. */
     bool samplewise_gyro_deskew = true;

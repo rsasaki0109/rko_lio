@@ -33,6 +33,7 @@ using rko_lio::core::VoxelHash;
 using rko_lio::core::voxel_down_sample;
 using rko_lio::core::voxel_down_sample_centered;
 using rko_lio::core::voxel_down_sample_legacy;
+using rko_lio::core::voxel_down_sample_near_mean;
 using rko_lio::core::voxel_down_sample_sorted;
 
 namespace {
@@ -168,6 +169,43 @@ TEST_CASE("voxel_down_sample_centered: the representatives do not depend on the 
     REQUIRE(sorted_points(voxel_down_sample_centered(points, 0.7)) == reference);
   }
   // one representative per occupied voxel, as the other samplers
+  REQUIRE(as_voxel_set(reference, 0.7) == as_voxel_set(voxel_down_sample(points, 0.7), 0.7));
+  REQUIRE(reference.size() == voxel_down_sample(points, 0.7).size());
+}
+
+TEST_CASE("voxel_down_sample_near_mean: keeps the point closest to the mean of each voxel",
+          "[voxel_down_sample_near_mean]") {
+  const double voxel_size = 1.0;
+  // voxel (0,0,0): mean (0.3,0.25,0.35), nearest (0.25,0.3,0.35); (0.55,0.5,0.45) is nearest the centre;
+  // voxel (2,0,0): a single point
+  const std::vector<Eigen::Vector3d> points = {
+      {0.1, 0.1, 0.1}, {2.9, 0.9, 0.9}, {0.25, 0.3, 0.35}, {0.55, 0.5, 0.45}, {0.3, 0.1, 0.5}};
+  const auto result = voxel_down_sample_near_mean(points, voxel_size);
+  REQUIRE(result.size() == 2);
+  REQUIRE(result[0].isApprox(Eigen::Vector3d(0.25, 0.3, 0.35)));
+  REQUIRE(result[1].isApprox(Eigen::Vector3d(2.9, 0.9, 0.9)));
+  // the centred sampler would have picked the point nearest (0.5,0.5,0.5) instead
+  REQUIRE(voxel_down_sample_centered(points, voxel_size)[0].isApprox(Eigen::Vector3d(0.55, 0.5, 0.45)));
+}
+
+TEST_CASE("voxel_down_sample_near_mean: the representatives do not depend on the input order",
+          "[voxel_down_sample_near_mean]") {
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<double> coordinate(-5.0, 5.0);
+  std::vector<Eigen::Vector3d> points(2000);
+  for (auto& p : points)
+    p = {coordinate(rng), coordinate(rng), coordinate(rng)};
+  const auto sorted_points = [](std::vector<Eigen::Vector3d> v) {
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
+      return std::tie(a.x(), a.y(), a.z()) < std::tie(b.x(), b.y(), b.z());
+    });
+    return v;
+  };
+  const auto reference = sorted_points(voxel_down_sample_near_mean(points, 0.7));
+  for (int trial = 0; trial < 3; ++trial) {
+    std::shuffle(points.begin(), points.end(), rng);
+    REQUIRE(sorted_points(voxel_down_sample_near_mean(points, 0.7)) == reference);
+  }
   REQUIRE(as_voxel_set(reference, 0.7) == as_voxel_set(voxel_down_sample(points, 0.7), 0.7));
   REQUIRE(reference.size() == voxel_down_sample(points, 0.7).size());
 }

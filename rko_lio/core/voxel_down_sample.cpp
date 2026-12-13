@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <tsl/robin_map.h>
 #include <tsl/robin_set.h>
 #include <unordered_map>
@@ -72,6 +73,68 @@ std::vector<Eigen::Vector3d> voxel_down_sample_centered(const std::vector<Eigen:
       // strict: of two points equally central, the first one seen stays
       frame_downsampled[it->second] = point;
       squared_distance_to_centre[it->second] = squared_distance;
+    }
+  }
+  return frame_downsampled;
+}
+
+std::vector<Eigen::Vector3d> voxel_down_sample_near_mean(const std::vector<Eigen::Vector3d>& frame,
+                                                         const double voxel_size) {
+  const double inv_voxel_size = 1.0 / voxel_size;
+  tsl::robin_map<Eigen::Vector3i, std::size_t, VoxelHash> slot_of_voxel;
+  slot_of_voxel.reserve(frame.size());
+  std::vector<std::size_t> slot_of_point;
+  slot_of_point.reserve(frame.size());
+  std::vector<std::size_t> count;
+  for (const auto& point : frame) {
+    const auto [it, inserted] = slot_of_voxel.try_emplace(point_to_voxel(point, inv_voxel_size), count.size());
+    if (inserted)
+      count.push_back(0);
+    ++count[it->second];
+    slot_of_point.push_back(it->second);
+  }
+  // Group the points by voxel (counting sort), then order each voxel's points by their coordinates.
+  // The mean is summed in that order and ties go to the first point in it, so neither the mean (to
+  // the last bit) nor the representative depends on the input order. In a voxel with two points
+  // both are equally close to the mean, and the order decides.
+  std::vector<std::size_t> begin(count.size() + 1, 0);
+  for (std::size_t slot = 0; slot < count.size(); ++slot)
+    begin[slot + 1] = begin[slot] + count[slot];
+  std::vector<std::size_t> grouped(frame.size());
+  {
+    std::vector<std::size_t> next(begin.begin(), begin.end() - 1);
+    for (std::size_t i = 0; i < frame.size(); ++i)
+      grouped[next[slot_of_point[i]]++] = i;
+  }
+  const auto coordinates_less = [&frame](const std::size_t a, const std::size_t b) {
+    const auto& p = frame[a];
+    const auto& q = frame[b];
+    if (p.x() != q.x())
+      return p.x() < q.x();
+    if (p.y() != q.y())
+      return p.y() < q.y();
+    return p.z() < q.z();
+  };
+  std::vector<Eigen::Vector3d> frame_downsampled(count.size());
+  for (std::size_t slot = 0; slot < count.size(); ++slot) {
+    const auto first = grouped.begin() + static_cast<std::ptrdiff_t>(begin[slot]);
+    const auto last = grouped.begin() + static_cast<std::ptrdiff_t>(begin[slot + 1]);
+    if (last - first == 1) {
+      frame_downsampled[slot] = frame[*first];
+      continue;
+    }
+    std::sort(first, last, coordinates_less);
+    Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+    for (auto it = first; it != last; ++it)
+      sum += frame[*it];
+    const Eigen::Vector3d mean = sum / static_cast<double>(count[slot]);
+    double best = std::numeric_limits<double>::infinity();
+    for (auto it = first; it != last; ++it) {
+      const double squared_distance = (frame[*it] - mean).squaredNorm();
+      if (squared_distance < best) {
+        best = squared_distance;
+        frame_downsampled[slot] = frame[*it];
+      }
     }
   }
   return frame_downsampled;

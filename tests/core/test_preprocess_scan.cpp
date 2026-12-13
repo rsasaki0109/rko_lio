@@ -29,6 +29,7 @@ using rko_lio::core::preprocess_scan;
 using rko_lio::core::Vector3dVector;
 using rko_lio::core::voxel_down_sample_centered;
 using rko_lio::core::voxel_down_sample_legacy;
+using rko_lio::core::voxel_down_sample_near_mean;
 
 namespace {
 LIO::Config default_config() {
@@ -121,15 +122,17 @@ TEST_CASE("preprocess_scan: legacy voxel mode covers both downsample passes", "[
   }
 }
 
-TEST_CASE("preprocess_scan: the default keeps the most central point in both downsample passes",
+TEST_CASE("preprocess_scan: the default keeps the point nearest the mean in the map pass and the most "
+          "central point in the keypoint pass",
           "[preprocess_scan]") {
   LIO::Config cfg = default_config();
   REQUIRE(cfg.centered_voxel_downsample);
+  REQUIRE(cfg.near_mean_map_downsample);
   REQUIRE_FALSE(cfg.legacy_voxel_downsample);
 
   const Vector3dVector frame{
       {2.1, 0.1, 0.1}, {-3.1, 1.1, 0.1}, {4.1, -2.1, 1.1}, {2.2, 0.2, 0.2}, {2.4, 0.4, 0.4}};
-  const auto expected_map = voxel_down_sample_centered(frame, cfg.voxel_size * 0.5);
+  const auto expected_map = voxel_down_sample_near_mean(frame, cfg.voxel_size * 0.5);
   const auto expected_keypoints =
       voxel_down_sample_centered(expected_map, cfg.voxel_size * cfg.icp_keypoint_voxel_multiplier);
   const auto result = preprocess_scan(frame, cfg);

@@ -35,6 +35,7 @@ PreprocessingResult preprocess_scan(const Vector3dVector& frame, const LIO::Conf
     // the map input and the representatives available to pass 2.
     Vector3dVector downsampled_frame =
         config.legacy_voxel_downsample     ? voxel_down_sample_legacy(clipped_frame, config.voxel_size * 0.5)
+        : config.near_mean_map_downsample  ? voxel_down_sample_near_mean(clipped_frame, config.voxel_size * 0.5)
         : config.centered_voxel_downsample ? voxel_down_sample_centered(clipped_frame, config.voxel_size * 0.5)
                                            : voxel_down_sample_sorted(clipped_frame, config.voxel_size * 0.5);
     // pass 2 feeds icp, so unsorted is fine.

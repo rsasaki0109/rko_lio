@@ -47,6 +47,9 @@ legacy_voxel_downsample: false
 # Keep the point closest to each voxel's centre in every downsampling pass (order- and
 # platform-independent). false selects the hash-sorted / input-order samplers.
 centered_voxel_downsample: true
+# With double_downsample, the first pass (the scan that goes into the map) keeps the point closest
+# to the mean of each voxel's points. The keypoint pass is unchanged.
+near_mean_map_downsample: true
 # ICP keypoint voxel-size multiplier used only with double_downsample.
 icp_keypoint_voxel_multiplier: 1.5
 max_expected_jerk: 3.0
