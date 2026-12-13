@@ -153,22 +153,25 @@ PointToPlaneHessian point_to_plane_hessian(const std::vector<Eigen::Vector3d>& p
         if (!(distance < gate)) {
           continue;
         }
-        const auto normal = map.voxel_normal(neighbor);
-        if (!normal.has_value()) {
-          continue;
-        }
         if (distance < max_correspondence_distance) {
-          Eigen::Matrix<double, 6, 1> J;
-          J.head<3>() = *normal;
-          J.tail<3>() = (world - centre).cross(*normal);
-          sum.H.noalias() += J * J.transpose();
-          ++sum.correspondences;
+          if (const auto normal = map.voxel_normal(neighbor); normal.has_value()) {
+            Eigen::Matrix<double, 6, 1> J;
+            J.head<3>() = *normal;
+            J.tail<3>() = (world - centre).cross(*normal);
+            sum.H.noalias() += J * J.transpose();
+            ++sum.correspondences;
+          }
         }
         if (distance < sector_gate) {
-          SectorSums& part = sum.sectors[sector[i]];
-          part.H.noalias() += *normal * normal->transpose();
-          part.b += *normal * normal->dot(world - neighbor);
-          ++part.count;
+          // The normal of the map points nearest the neighbour, not the voxel's: a full voxel's
+          // normal stays that of its first points, and on a moving object's trail those are the
+          // wrong ones (a truck beside the robot read about half as much with them).
+          if (const auto normal = map.local_normal(neighbor); normal.has_value()) {
+            SectorSums& part = sum.sectors[sector[i]];
+            part.H.noalias() += *normal * normal->transpose();
+            part.b += *normal * normal->dot(world - neighbor);
+            ++part.count;
+          }
         }
       }
     }

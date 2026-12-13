@@ -177,12 +177,9 @@ PointToPlaneHessian hessian_with_moved_front(const std::vector<Eigen::Vector3d>&
 
 TEST(SectorConsistency, ARoomSeenWhereItIsAgreesWithItself) {
   const PointToPlaneHessian result = hessian_with_moved_front(corridor(4.0, true), Eigen::Vector3d::Zero());
-  std::size_t counted = 0;
   for (const auto& s : result.sectors) {
-    counted += s.count;
     EXPECT_GT(s.count, 100U);
   }
-  EXPECT_EQ(counted, result.correspondences);
   EXPECT_LT(sector_consistency(result).disagreement, 0.02);
 }
 
