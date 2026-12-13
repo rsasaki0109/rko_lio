@@ -15,8 +15,12 @@
 
 namespace {
 
+using rko_lio::core::kConsistencySectors;
 using rko_lio::core::point_to_plane_hessian;
 using rko_lio::core::PointToPlaneHessian;
+using rko_lio::core::sector_consistency;
+using rko_lio::core::sector_of_points;
+using rko_lio::core::SectorConsistency;
 using rko_lio::core::VoxelHashMap;
 using Matrix6d = Eigen::Matrix<double, 6, 6>;
 
@@ -131,7 +135,101 @@ TEST(PointToPlaneHessian, SameResultWithAnyNumberOfThreads) {
     const PointToPlaneHessian parallel = hessian_at(scene, Eigen::Vector3d::Zero());
     EXPECT_EQ(parallel.correspondences, single.correspondences);
     EXPECT_TRUE(parallel.H == single.H); // bitwise: fixed chunks, summed in chunk order
+    for (std::size_t s = 0; s < kConsistencySectors; ++s) {
+      EXPECT_EQ(parallel.sectors[s].count, single.sectors[s].count);
+      EXPECT_TRUE(parallel.sectors[s].H == single.sectors[s].H);
+      EXPECT_TRUE(parallel.sectors[s].b == single.sectors[s].b);
+    }
   }
+}
+
+// The scene in a map, and a scan of it from a sensor at (0, 0, 1.5) whose points in the sector
+// around +x (azimuth within 45 degrees) are moved by `front_shift` (sensor frame), as if what is
+// ahead had moved.
+PointToPlaneHessian hessian_with_moved_front(const std::vector<Eigen::Vector3d>& scene,
+                                             const Eigen::Vector3d& front_shift) {
+  const Eigen::Vector3d offset(0.13, 0.07, 0.11);
+  std::vector<Eigen::Vector3d> world;
+  world.reserve(scene.size());
+  for (const auto& p : scene) {
+    world.push_back(p + offset);
+  }
+  VoxelHashMap map(0.5, 1000.0, 20);
+  map.set_maintain_normals(true);
+  map.add_points(world);
+  const Eigen::Vector3d sensor(0.0, 0.0, 1.5);
+  std::vector<Eigen::Vector3d> scan;
+  for (std::size_t i = 0; i < scene.size(); i += 7) {
+    Eigen::Vector3d p = scene[i] - sensor;
+    if (p.norm() >= 10.0) {
+      continue;
+    }
+    if (std::abs(std::atan2(p.y(), p.x())) < M_PI / 4.0) {
+      p += front_shift;
+    }
+    scan.push_back(p);
+  }
+  return point_to_plane_hessian(scan, Sophus::SE3d(Sophus::SO3d(), sensor + offset), map, 0.5);
+}
+
+TEST(SectorConsistency, ARoomSeenWhereItIsAgreesWithItself) {
+  const PointToPlaneHessian result = hessian_with_moved_front(corridor(4.0, true), Eigen::Vector3d::Zero());
+  std::size_t counted = 0;
+  for (const auto& s : result.sectors) {
+    counted += s.count;
+    EXPECT_GT(s.count, 100U);
+  }
+  EXPECT_EQ(counted, result.correspondences);
+  EXPECT_LT(sector_consistency(result).disagreement, 0.02);
+}
+
+TEST(SectorConsistency, ASectorThatMovedDisagreesByItsShift) {
+  // The end wall ahead moved 20 cm away: the front sector wants the sensor 20 cm further on.
+  const PointToPlaneHessian result = hessian_with_moved_front(corridor(4.0, true), Eigen::Vector3d(0.2, 0.0, 0.0));
+  const SectorConsistency consistency = sector_consistency(result);
+  EXPECT_NEAR(consistency.disagreement, 0.2, 0.05);
+  // Only the walls ahead and behind observe x, so the front sector against the rest and the back
+  // sector against the rest disagree by the same amount: either may be named.
+  EXPECT_TRUE(consistency.sector == 0 || consistency.sector == 2) << consistency.sector;
+}
+
+TEST(SectorConsistency, AShiftAlongACorridorsAxisIsNotCounted) {
+  // Without end walls nothing observes the axis: moving the front sector along it changes nothing
+  // that could be measured, and the noise there is left out.
+  const PointToPlaneHessian moved = hessian_with_moved_front(corridor(30.0, false), Eigen::Vector3d(0.2, 0.0, 0.0));
+  EXPECT_LT(sector_consistency(moved).disagreement, 0.03);
+  // Across the corridor the walls observe it.
+  const PointToPlaneHessian across = hessian_with_moved_front(corridor(30.0, false), Eigen::Vector3d(0.0, 0.2, 0.0));
+  EXPECT_GT(sector_consistency(across).disagreement, 0.1);
+}
+
+TEST(SectorConsistency, FullTurnUsesEqualAnglesForwardViewEqualCounts) {
+  std::vector<Eigen::Vector3d> full;
+  for (int deg = -180; deg < 180; ++deg) {
+    const double a = deg * M_PI / 180.0;
+    full.emplace_back(std::cos(a), std::sin(a), 0.0);
+  }
+  const auto full_sectors = sector_of_points(full);
+  EXPECT_EQ(full_sectors[180], 0);      // azimuth 0: ahead
+  EXPECT_EQ(full_sectors[180 + 90], 1); // 90 degrees: left
+  EXPECT_EQ(full_sectors[0], 2);        // -180 degrees: behind
+  EXPECT_EQ(full_sectors[90], 3);       // -90 degrees: right
+  // A 70 degree forward view: four sectors of equal size, ordered by azimuth.
+  std::vector<Eigen::Vector3d> forward;
+  for (int i = 0; i < 400; ++i) {
+    const double a = (-35.0 + 70.0 * i / 399.0) * M_PI / 180.0;
+    forward.emplace_back(std::cos(a), std::sin(a), 0.0);
+  }
+  const auto forward_sectors = sector_of_points(forward);
+  std::vector<int> counts(kConsistencySectors, 0);
+  for (unsigned char s : forward_sectors) {
+    ++counts[s];
+  }
+  for (int c : counts) {
+    EXPECT_EQ(c, 100);
+  }
+  EXPECT_EQ(forward_sectors.front(), 0);
+  EXPECT_EQ(forward_sectors.back(), 3);
 }
 
 } // namespace

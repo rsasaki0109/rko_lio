@@ -233,6 +233,9 @@ void OfflineDriver::process_ready_frames() {
       output.velocity = state.velocity;
       output.angular_velocity = state.angular_velocity;
       output.pose_covariance = pose_covariance_from_state(state);
+      if (state.icp_diagnostics.has_value() && state.icp_diagnostics->plane_computed) {
+        output.sector_disagreement = state.icp_diagnostics->plane_sector_disagreement;
+      }
       if (config_.publish_deskewed_scan) {
         output.deskewed_scan = config_.deskewed_scan_voxel_size > 0.0
                                    ? core::voxel_down_sample(deskewed_frame, config_.deskewed_scan_voxel_size)

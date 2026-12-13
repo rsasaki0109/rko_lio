@@ -2760,6 +2760,9 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
       lidar_state.icp_diagnostics->plane_computed = true;
       lidar_state.icp_diagnostics->plane_H = plane.H;
       lidar_state.icp_diagnostics->plane_correspondences = plane.correspondences;
+      const SectorConsistency consistency = sector_consistency(plane);
+      lidar_state.icp_diagnostics->plane_sector_disagreement = consistency.disagreement;
+      lidar_state.icp_diagnostics->plane_sector = consistency.sector;
     }
     if (config.degeneracy_persistence_gate) {
       degeneracy_persistence_diagnostics.push_back({current_lidar_time, persistent_direction, degeneracy_intervention_count});
