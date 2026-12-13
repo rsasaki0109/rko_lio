@@ -36,6 +36,14 @@ std::vector<Eigen::Vector3d> voxel_down_sample(const std::vector<Eigen::Vector3d
 std::vector<Eigen::Vector3d> voxel_down_sample_legacy(const std::vector<Eigen::Vector3d>& frame,
                                                       const double voxel_size);
 
+// Keeps, in each voxel, the point closest to the voxel's centre; the voxels are emitted in the
+// order they are first seen in the input. Which point represents a voxel does not depend on the
+// input order or on the standard library, so the result is the same on every platform (native,
+// WebAssembly, macOS); and the representative is the most central one, not the first or last
+// point the sensor happened to return there.
+std::vector<Eigen::Vector3d> voxel_down_sample_centered(const std::vector<Eigen::Vector3d>& frame,
+                                                        const double voxel_size);
+
 // like voxel_down_sample but output sorted by hash(voxel). used when the output feeds another downsample pass.
 // the spatial hash scatters adjacent voxels far apart, so the next pass's first-write-wins per voxel sees a
 // diverse pick of points instead of one biased by the lidar sweep order, essentially breaking that regular pattern.

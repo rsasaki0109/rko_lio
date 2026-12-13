@@ -232,8 +232,13 @@ public:
     /** Enable double downsampling. */
     bool double_downsample = true;
 
-    /** Preserve the complete pre-v0.3 voxel sampling pipeline. */
+    /** Preserve the complete pre-v0.3 voxel sampling pipeline (std::unordered_map order; the
+    result differs between standard libraries). Takes precedence over centered_voxel_downsample. */
     bool legacy_voxel_downsample = false;
+
+    /** In every downsampling pass keep the point closest to each voxel's centre (order- and
+    platform-independent). False selects the hash-sorted / input-order samplers. */
+    bool centered_voxel_downsample = true;
 
     /** Deskew rotation from the integrated gyro samples. When false, the rotation uses the
      * interval's mean angular velocity, as before rko_lio #14. */

@@ -41,13 +41,25 @@ These show up under the top level of a Python config and as ROS launch arguments
 - **legacy_voxel_downsample** (`bool`, default ``False``)
 
   Uses the unordered-map voxel sampler from before v0.3 for every downsampling
-  pass. In double-downsample mode this restores both the map input and the ICP
-  keypoint selection.
+  pass. It emits voxels in ``std::unordered_map`` iteration order, which differs
+  between standard libraries (libstdc++ on Linux, libc++ in WebAssembly and on
+  macOS), so the trajectory differs between platforms. Takes precedence over
+  ``centered_voxel_downsample``.
 
-  Ordering and the representatives selected by the second pass can change the
-  accumulated trajectory. Keep the modern default unless a dataset-specific
-  profile has measured a regression and records the compatibility setting in
-  its benchmark provenance.
+- **centered_voxel_downsample** (`bool`, default ``True``)
+
+  In every downsampling pass (the map input and the ICP keypoints), keeps the
+  point closest to each voxel's centre. Which point represents a voxel then
+  depends neither on the order the sensor returned the points in nor on the
+  platform. ``False`` selects the hash-sorted (first pass) and input-order
+  (second pass) samplers, which keep the first point seen in each voxel.
+
+  Which point represents a voxel matters on scans that are not deskewed. On KITTI
+  raw 2011_09_30_drive_0018 (odometry 05, 2.2 km, deskew off, upstream
+  parameters), APE against the OXTS ground truth is 3.46 m with ``False``,
+  2.51 m with ``True`` and 3.30–3.55 m with the points in random order. On
+  drive 0027 (odometry 07) it is 0.60 m with ``False`` and 0.48 m with ``True``
+  (upstream rko_lio 0.4.3: 2.36 m and 0.56 m).
 
 - **icp_keypoint_voxel_multiplier** (`float`, default ``1.5``)
 

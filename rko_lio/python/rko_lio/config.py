@@ -129,7 +129,11 @@ class LIOConfig:
     double_downsample : bool, default True
         Double downsamples the incoming scan before registering. Disabling for sparse LiDARs may improve results.
     legacy_voxel_downsample : bool, default False
-        Restore the complete pre-v0.3 voxel sampling pipeline for compatibility.
+        Restore the complete pre-v0.3 voxel sampling pipeline (std::unordered_map order, which
+        differs between standard libraries). Takes precedence over centered_voxel_downsample.
+    centered_voxel_downsample : bool, default True
+        In every downsampling pass keep the point closest to each voxel's centre. Independent
+        of the input order and of the platform.
     samplewise_gyro_deskew : bool, default True
         Deskew rotation from the integrated gyro samples. When False, use the interval's mean angular velocity.
     samplewise_gyro_prediction : bool, default False
@@ -154,6 +158,7 @@ class LIOConfig:
     max_expected_jerk: float = 3.0
     double_downsample: bool = True
     legacy_voxel_downsample: bool = False
+    centered_voxel_downsample: bool = True
     samplewise_gyro_deskew: bool = True
     samplewise_gyro_prediction: bool = False
     icp_keypoint_voxel_multiplier: float = 1.5
