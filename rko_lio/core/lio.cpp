@@ -682,9 +682,9 @@ LIO::LIO(const Config& config_)
   // Per-voxel normals are only maintained when the localizability weighting can
   // consume them; the default path pays nothing.
   map.set_compact_points(config.local_map_compact_points);
-  map.set_maintain_normals(
-      config.localizability_weighting || config.point_to_plane_diagnostics ||
-      (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
+  map.set_maintain_normals(config.localizability_weighting || config.point_to_plane_diagnostics ||
+                           config.keypoint_observability_voxel_multiplier > 0.0 ||
+                           (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
   if (config.gait_speed_prior) {
     GaitSpeedEstimator::Config gait_config;
     gait_config.window_sec = config.gait_window_sec;
@@ -924,8 +924,26 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
   bump_map.clear();
   _inertial_window.reset();
   lidar_state.pose = recovery_pose;
+  if (config.relevel_on_reset && _body_accel_window.size() >= 10 &&
+      to_seconds(_body_accel_window.back().first - _body_accel_window.front().first) >=
+          0.5 * config.gravity_window_sec) {
+    const Eigen::Vector3d mean_body_accel =
+        _body_accel_window_sum / static_cast<double>(_body_accel_window.size());
+    const GravityAlignmentCorrection level = compute_gravity_alignment_correction(
+        lidar_state.pose.so3() * mean_body_accel, GRAVITY_MAG, config.gravity_alignment_max_magnitude_deviation, 1.0,
+        M_PI, M_PI);
+    if (level.valid) {
+      lidar_state.pose.so3() = level.correction * lidar_state.pose.so3();
+      _gravity_alignment_window.clear(); // world-frame samples of the old attitude
+      ++reset_relevel_count;
+      reset_relevel_last_tilt_rad = level.tilt_rad;
+      std::cout << "[INFO] Local reset re-levelled by " << level.tilt_rad * 180.0 / M_PI << " deg.\n";
+    }
+  }
   lidar_state.time = current_lidar_time;
-  lidar_state.velocity.setZero();
+  if (!config.dead_reckon_dropped_scans) {
+    lidar_state.velocity.setZero();
+  }
   lidar_state.angular_velocity.setZero();
   lidar_state.linear_acceleration.setZero();
   // [v0.8 Phase 1, diagnostic-only] the local map was just cleared and
@@ -947,6 +965,9 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
   update_maps(map_update_frame, lidar_state.pose, &filtered_frame);
   poses_with_timestamps.emplace_back(lidar_state.time, lidar_state.pose);
   record_output_pose(false);
+  if (config.reset_correspondence_distance > 0.0) {
+    _reset_wide_remaining = std::max(0, config.reset_wide_scans);
+  }
   _consecutive_registration_failures = 0;
   std::cout << "[INFO] Kidnap recovery accepted scan at " << to_seconds(current_lidar_time) << "s via " << reason
             << ".\n";
@@ -954,6 +975,17 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
 }
 
 Vector3dVector LIO::drop_failed_scan(const Nsec& current_lidar_time, const std::string& reason) {
+  if (config.dead_reckon_dropped_scans && lidar_state.time > EPSILON_TIME && interval_stats.imu_count > 0 &&
+      current_lidar_time > lidar_state.time) {
+    // Keep this interval's IMU propagation: pose as predicted, body velocity v + a dt seen from the new attitude.
+    const double dt = to_seconds(current_lidar_time - lidar_state.time);
+    const Eigen::Vector3d accel = interval_stats.body_acceleration_sum / interval_stats.imu_count;
+    const Sophus::SE3d predicted = predict_pose_at(current_lidar_time);
+    const Eigen::Vector3d velocity_world = lidar_state.pose.so3() * (lidar_state.velocity + accel * dt);
+    lidar_state.pose = predicted;
+    lidar_state.velocity = predicted.so3().inverse() * velocity_world;
+    ++dead_reckoned_scan_count;
+  }
   lidar_state.time = current_lidar_time;
   _inertial_window.reset();
   // [v0.8 Phase 1, diagnostic-only] no ICP solve happened for the dropped scan.
@@ -1089,11 +1121,25 @@ void LIO::add_imu_measurement(const ImuControl& base_imu) {
   tau.head<3>() = imu_state.velocity * dt + compensated_accel * square(dt) / 2;
   tau.tail<3>() = unbiased_ang_vel * dt;
   imu_state.pose = imu_state.pose * Sophus::SE3d::exp(tau);
-  imu_state.velocity += compensated_accel * dt;
+  if (config.dead_reckon_dropped_scans) {
+    // body-frame velocity seen from the rotated body (matters over a long dead-reckoned gap)
+    imu_state.velocity = Sophus::SO3d::exp(unbiased_ang_vel * dt).inverse() * (imu_state.velocity + compensated_accel * dt);
+  } else {
+    imu_state.velocity += compensated_accel * dt;
+  }
   imu_state.angular_velocity = unbiased_ang_vel;
   imu_state.time = base_imu.time;
 
   interval_stats.update(unbiased_ang_vel, unbiased_accel, compensated_accel);
+  if (config.relevel_on_reset) {
+    _body_accel_window.emplace_back(base_imu.time, unbiased_accel);
+    _body_accel_window_sum += unbiased_accel;
+    while (!_body_accel_window.empty() &&
+           to_seconds(base_imu.time - _body_accel_window.front().first) > config.gravity_window_sec) {
+      _body_accel_window_sum -= _body_accel_window.front().second;
+      _body_accel_window.pop_front();
+    }
+  }
   if (config.gait_speed_prior) {
     _gait.add_imu(to_seconds(base_imu.time), base_imu.acceleration);
     if (dt > 0.0) {
@@ -1204,6 +1250,12 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     // next scans then register from a stale heading and position.
     if (interval_stats.imu_count > 0) {
       lidar_state.pose = imu_state.pose;
+      if (config.dead_reckon_dropped_scans) {
+        // the IMU propagated through the gap: keep its velocity too (and do not predict it again)
+        lidar_state.velocity = imu_state.velocity;
+        lidar_state.time = current_lidar_time;
+        ++dead_reckoned_scan_count;
+      }
     }
     ++_consecutive_registration_failures;
     return drop_failed_scan(current_lidar_time,
@@ -1445,12 +1497,43 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
       config.deskew ? preprocess_scan(deskew_scan(scan, timestamps, current_lidar_time, relative_pose_at_time), config)
                     : preprocess_scan(scan, config);
 
+  bool shortfall_refined = false;
   if (config.keypoint_shortfall_voxel_multiplier > 0.0 &&
       preproc_result.keypoints.size() < std::max<size_t>(1, config.min_icp_keypoints)) {
     Vector3dVector finer = refine_keypoints(preproc_result, config, config.keypoint_shortfall_voxel_multiplier);
     if (finer.size() > preproc_result.keypoints.size()) {
       preproc_result.keypoints = std::move(finer);
       ++keypoint_shortfall_scan_count;
+      shortfall_refined = true;
+    }
+  }
+
+  if (config.keypoint_observability_voxel_multiplier > 0.0 && !shortfall_refined) {
+    Eigen::Matrix3d information = Eigen::Matrix3d::Zero();
+    std::size_t normals = 0;
+    for (const auto& keypoint : preproc_result.keypoints) {
+      if (const auto normal = map.voxel_normal(initial_guess * keypoint)) {
+        information.noalias() += *normal * normal->transpose();
+        ++normals;
+      }
+    }
+    double ratio = 0.0;
+    if (normals >= std::max<size_t>(1, config.keypoint_observability_min_normals)) {
+      const Eigen::Vector3d eigenvalues = Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d>(information).eigenvalues();
+      ratio = eigenvalues(2) > 0.0 ? std::max(0.0, eigenvalues(0)) / eigenvalues(2) : 0.0;
+    }
+    ++keypoint_observability_checked_count;
+    const bool refine = ratio >= config.keypoint_observability_min_ratio;
+    if (refine) {
+      preproc_result.keypoints = refine_keypoints(preproc_result, config, config.keypoint_observability_voxel_multiplier);
+      ++keypoint_observability_scan_count;
+    }
+    if (!config.keypoint_observability_log_path.empty()) {
+      if (!_keypoint_observability_log) {
+        _keypoint_observability_log = std::make_shared<std::ofstream>(config.keypoint_observability_log_path);
+      }
+      *_keypoint_observability_log << current_lidar_time.count() << ' ' << std::setprecision(6) << ratio << ' '
+                                   << normals << ' ' << (refine ? 1 : 0) << '\n';
     }
   }
 
@@ -1616,6 +1699,19 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
                     config.degeneracy_adaptive_iteration_budget && _adaptive_iteration_hold_remaining > 0,
                     visual_pose_prior, degeneracy_prior_pose, localizability_axis, scan_config.localizability_boost,
                     use_photometric ? &photometric_terms : nullptr, use_bump ? &bump_terms : nullptr);
+      if (_reset_wide_remaining > 0 && !registration_skipped_this_scan) {
+        // Coarse with the wide correspondence distance from the (standing) prediction, then fine as usual.
+        --_reset_wide_remaining;
+        ++reset_wide_scan_count;
+        Config wide = config;
+        wide.max_correspondence_distance = config.reset_correspondence_distance;
+        const IcpResult coarse = icp(preproc_result.keypoints, map, initial_guess, wide, kf_step.info,
+                                     voxel_search_radius_for_distance(map, config.reset_correspondence_distance));
+        icp_result = icp(preproc_result.keypoints, map, coarse.pose, scan_config, kf_step.info, 1,
+                         _persistent_weak_direction_tracker.state(), false, visual_pose_prior, degeneracy_prior_pose,
+                         localizability_axis, scan_config.localizability_boost,
+                         use_photometric ? &photometric_terms : nullptr, use_bump ? &bump_terms : nullptr);
+      }
       // A close scan that the close-scene settings do not explain well (too few keypoints within
       // their correspondence cap, e.g. a large initial error the tight cap cannot capture) is
       // registered again: coarse with the base settings, then fine with the close-scene settings.

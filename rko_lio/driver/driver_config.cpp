@@ -208,6 +208,16 @@ DriverConfig declare_driver_config(Parameters& params) {
       1, params.declare<int64_t>("min_icp_keypoints", static_cast<int64_t>(config.lio.min_icp_keypoints))));
   config.lio.keypoint_shortfall_voxel_multiplier = params.declare<double>(
       "keypoint_shortfall_voxel_multiplier", config.lio.keypoint_shortfall_voxel_multiplier);
+  config.lio.keypoint_observability_voxel_multiplier = params.declare<double>(
+      "keypoint_observability_voxel_multiplier", config.lio.keypoint_observability_voxel_multiplier);
+  config.lio.keypoint_observability_min_ratio =
+      params.declare<double>("keypoint_observability_min_ratio", config.lio.keypoint_observability_min_ratio);
+  const auto keypoint_observability_min_normals = params.declare<int>(
+      "keypoint_observability_min_normals", static_cast<int>(config.lio.keypoint_observability_min_normals));
+  config.lio.keypoint_observability_min_normals =
+      static_cast<size_t>(keypoint_observability_min_normals > 0 ? keypoint_observability_min_normals : 1);
+  config.lio.keypoint_observability_log_path = params.declare<std::string>(
+      "keypoint_observability_log_path", config.lio.keypoint_observability_log_path);
 
   // ---- degeneracy-aware ICP solve (fork addition; default-off) ----
   config.lio.degeneracy_aware_solve =
@@ -377,6 +387,12 @@ DriverConfig declare_driver_config(Parameters& params) {
       "gravity_alignment_max_yaw_rate_rad_s", config.lio.gravity_alignment_max_yaw_rate_rad_s);
   config.lio.gravity_alignment_relevel_map =
       params.declare<bool>("gravity_alignment_relevel_map", config.lio.gravity_alignment_relevel_map);
+  config.lio.relevel_on_reset = params.declare<bool>("relevel_on_reset", config.lio.relevel_on_reset);
+  config.lio.reset_correspondence_distance =
+      params.declare<double>("reset_correspondence_distance", config.lio.reset_correspondence_distance);
+  config.lio.reset_wide_scans = params.declare<int>("reset_wide_scans", config.lio.reset_wide_scans);
+  config.lio.dead_reckon_dropped_scans =
+      params.declare<bool>("dead_reckon_dropped_scans", config.lio.dead_reckon_dropped_scans);
   config.lio.gravity_alignment_relevel_min_tilt_rad = params.declare<double>(
       "gravity_alignment_relevel_min_tilt_rad", config.lio.gravity_alignment_relevel_min_tilt_rad);
 
