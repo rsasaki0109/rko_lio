@@ -44,6 +44,9 @@ namespace {
 // kRelativeEigenvalueFloor * lambda_max) before inverting, so a degenerate direction reports a very
 // large but finite variance. A scan without an ICP solve (first frame, dropped scan, kidnap reset)
 // reports kNoDiagnosticsFallbackVariance on the diagonal: "no information", not "perfectly known".
+// With point_to_plane_diagnostics the point-to-plane Hessian replaces the ICP's point-to-point one
+// (whose translation block is always the identity), the twist about the sensor on world-aligned
+// axes; a scan with no plane correspondence then reports the fallback.
 constexpr double kMinEigenvalueFloor = 1e-9;
 constexpr double kRelativeEigenvalueFloor = 1e-6;
 constexpr double kNoDiagnosticsFallbackVariance = 1e6;
@@ -51,13 +54,18 @@ constexpr double kNoDiagnosticsFallbackVariance = 1e6;
 
 std::array<double, 36> pose_covariance_from_state(const core::State& state) {
   std::array<double, 36> covariance{}; // zero-initialized
-  if (!state.icp_diagnostics.has_value()) {
+  if (!state.icp_diagnostics.has_value() ||
+      (state.icp_diagnostics->plane_computed && state.icp_diagnostics->plane_correspondences == 0)) {
     for (int i = 0; i < 6; ++i) {
       covariance[static_cast<size_t>(i * 6 + i)] = kNoDiagnosticsFallbackVariance;
     }
     return covariance;
   }
-  const core::LocalizabilitySummary& localizability = state.icp_diagnostics->localizability;
+  const bool plane = state.icp_diagnostics->plane_computed;
+  const core::LocalizabilitySummary plane_localizability =
+      plane ? core::LocalizabilitySummary::from_hessian(state.icp_diagnostics->plane_H) : core::LocalizabilitySummary{};
+  const core::LocalizabilitySummary& localizability =
+      plane ? plane_localizability : state.icp_diagnostics->localizability;
   const double lambda_max = localizability.eigenvalues.maxCoeff();
   const double eigenvalue_floor = std::max(kMinEigenvalueFloor, kRelativeEigenvalueFloor * lambda_max);
   Eigen::Vector6d inv_eigenvalues;
@@ -225,6 +233,9 @@ void OfflineDriver::process_ready_frames() {
       output.velocity = state.velocity;
       output.angular_velocity = state.angular_velocity;
       output.pose_covariance = pose_covariance_from_state(state);
+      if (state.icp_diagnostics.has_value() && state.icp_diagnostics->plane_computed) {
+        output.sector_disagreement = state.icp_diagnostics->plane_sector_disagreement;
+      }
       if (config_.publish_deskewed_scan) {
         output.deskewed_scan = config_.deskewed_scan_voxel_size > 0.0
                                    ? core::voxel_down_sample(deskewed_frame, config_.deskewed_scan_voxel_size)

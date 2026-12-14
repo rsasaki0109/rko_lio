@@ -379,4 +379,40 @@ TEST(VoxelHashMap, CompactPointsMatchFullPrecisionWithinRounding) {
   EXPECT_LT(full.pointcloud().size(), points.size());
 }
 
+TEST(VoxelHashMap, LocalNormalFitsTheNearestPoints) {
+  for (const bool compact : {false, true}) {
+    // A tilted plane over several voxels: its normal, also at a voxel corner.
+    const Eigen::Vector3d n = Eigen::Vector3d(0.2, -0.3, 1.0).normalized();
+    const Eigen::Vector3d u = n.unitOrthogonal();
+    const Eigen::Vector3d v = n.cross(u);
+    std::vector<Eigen::Vector3d> plane;
+    for (int a = -40; a <= 40; ++a) {
+      for (int b = -40; b <= 40; ++b) {
+        plane.push_back(0.025 * a * u + 0.025 * b * v);
+      }
+    }
+    VoxelHashMap map(0.5, 100.0, 20);
+    map.set_compact_points(compact);
+    map.add_points(plane);
+    for (const Eigen::Vector3d& at : std::vector<Eigen::Vector3d>{Eigen::Vector3d(0.13, 0.07, 0.0), Eigen::Vector3d(0.0, 0.0, 0.0)}) {
+      const Eigen::Vector3d on_plane = at - n * n.dot(at);
+      // The map keeps its points at least voxel_size / sqrt(max_points_per_voxel) apart, so the ten
+      // nearest of a plane are not evenly spread: planarity 0.4 here, below the default 0.5.
+      const auto normal = map.local_normal(on_plane, 10, 0.3);
+      ASSERT_TRUE(normal.has_value()) << compact;
+      EXPECT_NEAR(std::abs(normal->dot(n)), 1.0, 1e-6) << compact;
+    }
+    // Points on a line have no normal; nor has a place with no points near it.
+    std::vector<Eigen::Vector3d> points;
+    for (int a = 0; a < 40; ++a) {
+      points.emplace_back(0.01 * a, 0.0, 0.0);
+    }
+    VoxelHashMap line(0.5, 100.0, 20);
+    line.set_compact_points(compact);
+    line.add_points(points);
+    EXPECT_FALSE(line.local_normal(Eigen::Vector3d(0.2, 0.0, 0.0)).has_value()) << compact;
+    EXPECT_FALSE(line.local_normal(Eigen::Vector3d(10.0, 0.0, 0.0)).has_value()) << compact;
+  }
+}
+
 } // namespace

@@ -50,7 +50,8 @@ jobs:
         run: |
           . /opt/ros/${{ matrix.ros_distro }}/setup.sh
           rosdep init 2>/dev/null || true
-          rosdep update
+          # Kilted is end-of-life in rosdistro; rosdep update skips EOL distros by default.
+          rosdep update --include-eol-distros
           rosdep install --from-paths . --ignore-src -r -y
           colcon build --event-handlers console_direct+
   ros_build_no_rosdep:

@@ -22,6 +22,7 @@
 
 #include "rko_lio/core/voxel_down_sample.hpp"
 #include <algorithm>
+#include <random>
 #include <catch2/catch_test_macros.hpp>
 #include <set>
 #include <tuple>
@@ -30,6 +31,7 @@
 using rko_lio::core::point_to_voxel;
 using rko_lio::core::VoxelHash;
 using rko_lio::core::voxel_down_sample;
+using rko_lio::core::voxel_down_sample_centered;
 using rko_lio::core::voxel_down_sample_legacy;
 using rko_lio::core::voxel_down_sample_sorted;
 
@@ -134,4 +136,38 @@ TEST_CASE("voxel_down_sample_sorted: output is sorted by hash(voxel)", "[voxel_d
     REQUIRE(hasher(point_to_voxel(result[i - 1], inv_voxel_size)) <=
             hasher(point_to_voxel(result[i], inv_voxel_size)));
   }
+}
+
+TEST_CASE("voxel_down_sample_centered: keeps the point closest to each voxel centre", "[voxel_down_sample_centered]") {
+  const double voxel_size = 1.0;
+  // voxel (0,0,0) centre (0.5,0.5,0.5); voxel (2,0,0) centre (2.5,0.5,0.5)
+  const std::vector<Eigen::Vector3d> points = {
+      {0.05, 0.05, 0.05}, {2.9, 0.9, 0.9}, {0.45, 0.55, 0.5}, {0.9, 0.1, 0.2}, {2.5, 0.4, 0.6}};
+  const auto result = voxel_down_sample_centered(points, voxel_size);
+  REQUIRE(result.size() == 2);
+  // voxels in first-seen order, each represented by its most central point
+  REQUIRE(result[0].isApprox(Eigen::Vector3d(0.45, 0.55, 0.5)));
+  REQUIRE(result[1].isApprox(Eigen::Vector3d(2.5, 0.4, 0.6)));
+}
+
+TEST_CASE("voxel_down_sample_centered: the representatives do not depend on the input order",
+          "[voxel_down_sample_centered]") {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> coordinate(-5.0, 5.0);
+  std::vector<Eigen::Vector3d> points(2000);
+  for (auto& p : points) p = {coordinate(rng), coordinate(rng), coordinate(rng)};
+  const auto sorted_points = [](std::vector<Eigen::Vector3d> v) {
+    std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) {
+      return std::tie(a.x(), a.y(), a.z()) < std::tie(b.x(), b.y(), b.z());
+    });
+    return v;
+  };
+  const auto reference = sorted_points(voxel_down_sample_centered(points, 0.7));
+  for (int trial = 0; trial < 3; ++trial) {
+    std::shuffle(points.begin(), points.end(), rng);
+    REQUIRE(sorted_points(voxel_down_sample_centered(points, 0.7)) == reference);
+  }
+  // one representative per occupied voxel, as the other samplers
+  REQUIRE(as_voxel_set(reference, 0.7) == as_voxel_set(voxel_down_sample(points, 0.7), 0.7));
+  REQUIRE(reference.size() == voxel_down_sample(points, 0.7).size());
 }

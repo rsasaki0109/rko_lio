@@ -24,6 +24,13 @@ add_library(rko_lio.core STATIC)
 
 add_library(rko_lio::core ALIAS rko_lio.core)
 
+if(MSVC)
+  # std::stable_sort's temporary buffer of Eigen-aligned types (direct_visual_odometry.cpp)
+  # instantiates std::aligned_storage with an alignment above max_align_t, which MSVC rejects
+  # unless the conforming layout is confirmed.
+  target_compile_definitions(rko_lio.core PRIVATE _ENABLE_EXTENDED_ALIGNED_STORAGE)
+endif()
+
 compat_target_sources(
   rko_lio.core
   PRIVATE lio.cpp
@@ -35,6 +42,7 @@ compat_target_sources(
           voxel_down_sample.cpp
           process_timestamps.cpp
           preprocess_scan.cpp
+          point_to_plane_diagnostics.cpp
   PUBLIC
   FILE_SET
   HEADERS
@@ -51,6 +59,7 @@ compat_target_sources(
         ../../rko_lio/core/intensity_profile.hpp
         ../../rko_lio/core/oriented_intensity_grid.hpp
         ../../rko_lio/core/persistent_weak_direction.hpp
+        ../../rko_lio/core/point_to_plane_diagnostics.hpp
         ../../rko_lio/core/photometric_features.hpp
         ../../rko_lio/core/photometric_image.hpp
         ../../rko_lio/core/preprocess_scan.hpp

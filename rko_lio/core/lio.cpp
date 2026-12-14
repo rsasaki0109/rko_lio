@@ -23,16 +23,17 @@
  */
 
 #include "lio.hpp"
-#include "robust_gravity_residual.hpp"
 #include "degeneracy_aware_solve.hpp"
 #include "gravity_alignment.hpp"
 #include "kinematic_scene_range_gate.hpp"
 #include "kinematic_velocity_blend.hpp"
 #include "kinematic_velocity_gate.hpp"
 #include "localizability_weighting.hpp"
+#include "point_to_plane_diagnostics.hpp"
 #include "preprocess_scan.hpp"
 #include "profiler.hpp"
 #include "radar_ego_velocity.hpp"
+#include "robust_gravity_residual.hpp"
 #include "util.hpp"
 // other
 #include <sophus/se3.hpp>
@@ -522,6 +523,7 @@ IcpResult icp(const Vector3dVector& frame,
       solve_config.well_conditioned_ratio = config.degeneracy_well_conditioned_ratio;
       solve_config.multiplicity_relative_gap = config.degeneracy_multiplicity_relative_gap;
       solve_config.degenerate_prior_weight = config.degeneracy_prior_weight;
+      solve_config.translation_only = config.degeneracy_translation_only;
       solve_config.require_persistent_direction = config.degeneracy_persistence_gate;
       solve_config.persistent_direction_min_absolute_cosine =
           config.degeneracy_persistence_min_absolute_cosine;
@@ -680,7 +682,8 @@ LIO::LIO(const Config& config_)
   // Per-voxel normals are only maintained when the localizability weighting can
   // consume them; the default path pays nothing.
   map.set_compact_points(config.local_map_compact_points);
-  map.set_maintain_normals(config.localizability_weighting || config.keypoint_observability_voxel_multiplier > 0.0 ||
+  map.set_maintain_normals(config.localizability_weighting || config.point_to_plane_diagnostics ||
+                           config.keypoint_observability_voxel_multiplier > 0.0 ||
                            (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
   if (config.gait_speed_prior) {
     GaitSpeedEstimator::Config gait_config;
@@ -1330,7 +1333,11 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     return pose;
   };
 
-  const Sophus::SE3d initial_guess = predict_pose_at(current_lidar_time);
+  Sophus::SE3d initial_guess = predict_pose_at(current_lidar_time);
+  if (samplewise_rotation && config.samplewise_gyro_prediction) {
+    // The attitude the deskew ends the scan at, from the integrated gyro samples.
+    initial_guess.so3() = lidar_state.pose.so3() * relative_pose_at_time(current_lidar_time).so3();
+  }
 
   // Photometric frame: the organized scan as a filtered intensity image, with the deskew
   // transform of every point so a deskewed point maps back to the pixel it was captured at.
@@ -2843,6 +2850,17 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     }
     lidar_state.icp_diagnostics = IcpDiagnostics{icp_H, icp_b, LocalizabilitySummary::from_hessian(icp_H),
                                                  persistent_direction, degeneracy_intervention_count};
+    if (config.point_to_plane_diagnostics) {
+      const PointToPlaneHessian plane =
+          point_to_plane_hessian(preproc_result.keypoints, lidar_state.pose, map, config.max_correspondence_distance,
+                                 config.sector_consistency_max_correspondence_distance);
+      lidar_state.icp_diagnostics->plane_computed = true;
+      lidar_state.icp_diagnostics->plane_H = plane.H;
+      lidar_state.icp_diagnostics->plane_correspondences = plane.correspondences;
+      const SectorConsistency consistency = sector_consistency(plane);
+      lidar_state.icp_diagnostics->plane_sector_disagreement = consistency.disagreement;
+      lidar_state.icp_diagnostics->plane_sector = consistency.sector;
+    }
     if (config.degeneracy_persistence_gate) {
       degeneracy_persistence_diagnostics.push_back({current_lidar_time, persistent_direction, degeneracy_intervention_count});
     }

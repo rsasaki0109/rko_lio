@@ -45,6 +45,14 @@ def test_lioconfig_samplewise_gyro_deskew_round_trips_to_pybind():
     assert native.samplewise_gyro_deskew is False
 
 
+def test_lioconfig_samplewise_gyro_prediction_round_trips_to_pybind():
+    assert LIOConfig().samplewise_gyro_prediction is False
+
+    native = LIOConfig(samplewise_gyro_prediction=True).to_pybind()
+
+    assert native.samplewise_gyro_prediction is True
+
+
 def test_lio_init_with_config():
     config = LIOConfig()
     lio_obj = LIO(config)

@@ -35,6 +35,7 @@
 #include "rko_lio/driver/point_cloud.hpp"
 #include <array>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -73,6 +74,9 @@ struct OdometryOutput {
   Eigen::Vector3d velocity = Eigen::Vector3d::Zero();
   Eigen::Vector3d angular_velocity = Eigen::Vector3d::Zero();
   std::array<double, 36> pose_covariance{};
+  // With point_to_plane_diagnostics: how far one azimuth sector's translation correction disagrees
+  // with the rest of the scan's [m] (a moving object that fills part of the scan); NaN without.
+  double sector_disagreement = std::numeric_limits<double>::quiet_NaN();
   // Deskewed scan in the LiDAR frame (voxelized by deskewed_scan_voxel_size); empty unless
   // publish_deskewed_scan is set.
   core::Vector3dVector deskewed_scan;

@@ -234,12 +234,27 @@ public:
     /** Enable double downsampling. */
     bool double_downsample = true;
 
-    /** Preserve the complete pre-v0.3 voxel sampling pipeline. */
+    /** Preserve the complete pre-v0.3 voxel sampling pipeline (std::unordered_map order; the
+    result differs between standard libraries). Takes precedence over centered_voxel_downsample. */
     bool legacy_voxel_downsample = false;
+
+    /** In every downsampling pass keep the point closest to each voxel's centre (order- and
+    platform-independent). False selects the hash-sorted / input-order samplers. */
+    bool centered_voxel_downsample = true;
 
     /** Deskew rotation from the integrated gyro samples. When false, the rotation uses the
      * interval's mean angular velocity, as before rko_lio #14. */
     bool samplewise_gyro_deskew = true;
+
+    /** With samplewise_gyro_deskew: also predict the scan's attitude for the registration (its
+     *  initial guess, and the reference of max_tilt_correction_deg, max_yaw_correction_deg and the
+     *  gyro bias tracking) from the integrated gyro samples instead of the interval's mean angular
+     *  velocity. The mean rate times the interval is not the integrated rotation when the rotation
+     *  axis turns within the interval; after dropped scans during a fast swing (about 0.6 s at up
+     *  to 330 deg/s on a handheld MID-360) the two differ by more than 15 deg, and the
+     *  registration can settle on the mean-rate attitude and keep the error. Off by default, so
+     *  existing outputs are unchanged. */
+    bool samplewise_gyro_prediction = false;
 
     /** Voxel-size multiplier used only for ICP keypoints in double-downsample mode. */
     double icp_keypoint_voxel_multiplier = 1.5;
@@ -317,6 +332,11 @@ public:
 
     /** Motion-prior weight in an isolated degenerate direction. */
     double degeneracy_prior_weight = 0.25;
+
+    /** degeneracy_aware_solve: blend the prior only along the weakest pure translation (the
+     *  Schur complement's), with degeneracy_well_conditioned_ratio as the threshold on its
+     *  share of the translation information; the rotation stays the ICP's. */
+    bool degeneracy_translation_only = false;
 
     /** Require a weak world-frame direction to persist across scans before intervention. */
     bool degeneracy_persistence_gate = false;
@@ -691,6 +711,18 @@ public:
      *  drowns under the axis-neutral wall majority. Also enables per-voxel normal
      *  maintenance in the local map (skipped entirely when off). */
     bool localizability_weighting = false;
+
+    /** Also compute the point-to-plane Hessian of each registered scan against the map
+     *  (point_to_plane_diagnostics.hpp) and report it in State::icp_diagnostics, where the drivers
+     *  fill the pose covariance from it. The ICP's own Hessian is point-to-point: its translation
+     *  block is the identity, so it cannot show corridor degeneracy. Diagnostic only: maintains
+     *  per-voxel normals in the map but changes no estimate. */
+    bool point_to_plane_diagnostics = false;
+
+    /** Correspondence gate (m) of the sector consistency check that point_to_plane_diagnostics
+     *  reports; 0 uses max_correspondence_distance. Wider than a tight ICP gate on purpose: the
+     *  points a moving object makes disagree are the ones that gate would drop. */
+    double sector_consistency_max_correspondence_distance = 0.5;
 
     /** Correspondence weight boost for a fully axis-aligned surface normal. */
     double localizability_boost = 30.0;

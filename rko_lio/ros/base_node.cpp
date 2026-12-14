@@ -107,6 +107,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["degeneracy_well_conditioned_ratio"] = nlohmann_json_t.degeneracy_well_conditioned_ratio;
   nlohmann_json_j["degeneracy_multiplicity_relative_gap"] = nlohmann_json_t.degeneracy_multiplicity_relative_gap;
   nlohmann_json_j["degeneracy_prior_weight"] = nlohmann_json_t.degeneracy_prior_weight;
+  nlohmann_json_j["degeneracy_translation_only"] = nlohmann_json_t.degeneracy_translation_only;
   nlohmann_json_j["degeneracy_persistence_gate"] = nlohmann_json_t.degeneracy_persistence_gate;
   nlohmann_json_j["degeneracy_persistence_min_scans"] = nlohmann_json_t.degeneracy_persistence_min_scans;
   nlohmann_json_j["degeneracy_persistence_tracking_ratio"] = nlohmann_json_t.degeneracy_persistence_tracking_ratio;
@@ -150,6 +151,9 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["reset_wide_scans"] = nlohmann_json_t.reset_wide_scans;
   nlohmann_json_j["dead_reckon_dropped_scans"] = nlohmann_json_t.dead_reckon_dropped_scans;
   nlohmann_json_j["localizability_weighting"] = nlohmann_json_t.localizability_weighting;
+  nlohmann_json_j["point_to_plane_diagnostics"] = nlohmann_json_t.point_to_plane_diagnostics;
+  nlohmann_json_j["sector_consistency_max_correspondence_distance"] =
+      nlohmann_json_t.sector_consistency_max_correspondence_distance;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
   nlohmann_json_j["localizability_min_step_m"] = nlohmann_json_t.localizability_min_step_m;
   nlohmann_json_j["localizability_normal_only"] = nlohmann_json_t.localizability_normal_only;
@@ -237,7 +241,9 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["relocalization_min_pose_separation"] = nlohmann_json_t.relocalization_min_pose_separation;
   nlohmann_json_j["relocalization_max_iterations"] = nlohmann_json_t.relocalization_max_iterations;
   nlohmann_json_j["legacy_voxel_downsample"] = nlohmann_json_t.legacy_voxel_downsample;
+  nlohmann_json_j["centered_voxel_downsample"] = nlohmann_json_t.centered_voxel_downsample;
   nlohmann_json_j["samplewise_gyro_deskew"] = nlohmann_json_t.samplewise_gyro_deskew;
+  nlohmann_json_j["samplewise_gyro_prediction"] = nlohmann_json_t.samplewise_gyro_prediction;
   nlohmann_json_j["start_standstill_radius"] = nlohmann_json_t.start_standstill_radius;
   nlohmann_json_j["start_standstill_max_accel_std"] = nlohmann_json_t.start_standstill_max_accel_std;
   nlohmann_json_j["start_standstill_hold"] = nlohmann_json_t.start_standstill_hold;
@@ -277,6 +283,7 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("degeneracy_multiplicity_relative_gap")
       .get_to(nlohmann_json_t.degeneracy_multiplicity_relative_gap);
   nlohmann_json_j.at("degeneracy_prior_weight").get_to(nlohmann_json_t.degeneracy_prior_weight);
+  nlohmann_json_j.at("degeneracy_translation_only").get_to(nlohmann_json_t.degeneracy_translation_only);
   nlohmann_json_j.at("degeneracy_persistence_gate").get_to(nlohmann_json_t.degeneracy_persistence_gate);
   nlohmann_json_j.at("degeneracy_persistence_min_scans").get_to(nlohmann_json_t.degeneracy_persistence_min_scans);
   nlohmann_json_j.at("degeneracy_persistence_tracking_ratio")
@@ -330,6 +337,13 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("reset_wide_scans").get_to(nlohmann_json_t.reset_wide_scans);
   nlohmann_json_j.at("dead_reckon_dropped_scans").get_to(nlohmann_json_t.dead_reckon_dropped_scans);
   nlohmann_json_j.at("localizability_weighting").get_to(nlohmann_json_t.localizability_weighting);
+  if (nlohmann_json_j.contains("point_to_plane_diagnostics")) {
+    nlohmann_json_j.at("point_to_plane_diagnostics").get_to(nlohmann_json_t.point_to_plane_diagnostics);
+  }
+  if (nlohmann_json_j.contains("sector_consistency_max_correspondence_distance")) {
+    nlohmann_json_j.at("sector_consistency_max_correspondence_distance")
+        .get_to(nlohmann_json_t.sector_consistency_max_correspondence_distance);
+  }
   nlohmann_json_j.at("localizability_boost").get_to(nlohmann_json_t.localizability_boost);
   nlohmann_json_j.at("localizability_min_step_m").get_to(nlohmann_json_t.localizability_min_step_m);
   nlohmann_json_j.at("localizability_normal_only").get_to(nlohmann_json_t.localizability_normal_only);
@@ -423,8 +437,12 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("relocalization_max_iterations").get_to(nlohmann_json_t.relocalization_max_iterations);
   nlohmann_json_t.legacy_voxel_downsample =
       nlohmann_json_j.value("legacy_voxel_downsample", nlohmann_json_t.legacy_voxel_downsample);
+  nlohmann_json_t.centered_voxel_downsample =
+      nlohmann_json_j.value("centered_voxel_downsample", nlohmann_json_t.centered_voxel_downsample);
   nlohmann_json_t.samplewise_gyro_deskew =
       nlohmann_json_j.value("samplewise_gyro_deskew", nlohmann_json_t.samplewise_gyro_deskew);
+  nlohmann_json_t.samplewise_gyro_prediction =
+      nlohmann_json_j.value("samplewise_gyro_prediction", nlohmann_json_t.samplewise_gyro_prediction);
   nlohmann_json_t.start_standstill_radius =
       nlohmann_json_j.value("start_standstill_radius", nlohmann_json_t.start_standstill_radius);
   nlohmann_json_t.start_standstill_max_accel_std =
@@ -562,6 +580,10 @@ BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& opti
   }
   if (publish_deskewed_scan) {
     frame_publisher = node->create_publisher<sensor_msgs::msg::PointCloud2>(deskewed_scan_topic, publisher_qos);
+  }
+  if (config.lio.point_to_plane_diagnostics) {
+    sector_consistency_publisher =
+        node->create_publisher<geometry_msgs::msg::Vector3Stamped>("rko_lio/sector_consistency", publisher_qos);
   }
   if (publish_local_map) {
     map_publisher = node->create_publisher<sensor_msgs::msg::PointCloud2>(map_topic, publisher_qos);
@@ -721,6 +743,15 @@ void BaseNode::publish_lidar_outputs(const core::Vector3dVector& deskewed_frame)
   }
   if (publish_lidar_acceleration) {
     publish_lidar_accel(lio->lidar_state);
+  }
+  const auto& diagnostics = lio->lidar_state.icp_diagnostics;
+  if (sector_consistency_publisher && diagnostics.has_value() && diagnostics->plane_computed) {
+    geometry_msgs::msg::Vector3Stamped msg;
+    msg.header.stamp = utils::to_ros_time(lio->lidar_state.time);
+    msg.header.frame_id = base_frame;
+    msg.vector.x = diagnostics->plane_sector_disagreement;
+    msg.vector.y = static_cast<double>(diagnostics->plane_sector);
+    sector_consistency_publisher->publish(msg);
   }
 }
 

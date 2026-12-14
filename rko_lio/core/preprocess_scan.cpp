@@ -6,8 +6,9 @@ namespace rko_lio::core {
 
 namespace {
 Vector3dVector downsample_keypoints(const Vector3dVector& points, const double voxel_size, const LIO::Config& config) {
-  return config.legacy_voxel_downsample ? voxel_down_sample_legacy(points, voxel_size)
-                                        : voxel_down_sample(points, voxel_size);
+  if (config.legacy_voxel_downsample) return voxel_down_sample_legacy(points, voxel_size);
+  if (config.centered_voxel_downsample) return voxel_down_sample_centered(points, voxel_size);
+  return voxel_down_sample(points, voxel_size);
 }
 } // namespace
 
@@ -33,8 +34,9 @@ PreprocessingResult preprocess_scan(const Vector3dVector& frame, const LIO::Conf
     // Compatibility mode must cover both passes: changing pass 1 changes both
     // the map input and the representatives available to pass 2.
     Vector3dVector downsampled_frame =
-        config.legacy_voxel_downsample ? voxel_down_sample_legacy(clipped_frame, config.voxel_size * 0.5)
-                                       : voxel_down_sample_sorted(clipped_frame, config.voxel_size * 0.5);
+        config.legacy_voxel_downsample     ? voxel_down_sample_legacy(clipped_frame, config.voxel_size * 0.5)
+        : config.centered_voxel_downsample ? voxel_down_sample_centered(clipped_frame, config.voxel_size * 0.5)
+                                           : voxel_down_sample_sorted(clipped_frame, config.voxel_size * 0.5);
     // pass 2 feeds icp, so unsorted is fine.
     Vector3dVector keypoints = downsample_keypoints(
         downsampled_frame, config.voxel_size * std::max(0.5, config.icp_keypoint_voxel_multiplier), config);

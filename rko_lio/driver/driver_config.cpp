@@ -145,8 +145,12 @@ DriverConfig declare_driver_config(Parameters& params) {
   config.lio.double_downsample = params.declare<bool>("double_downsample", config.lio.double_downsample);
   config.lio.legacy_voxel_downsample =
       params.declare<bool>("legacy_voxel_downsample", config.lio.legacy_voxel_downsample);
+  config.lio.centered_voxel_downsample =
+      params.declare<bool>("centered_voxel_downsample", config.lio.centered_voxel_downsample);
   config.lio.samplewise_gyro_deskew =
       params.declare<bool>("samplewise_gyro_deskew", config.lio.samplewise_gyro_deskew);
+  config.lio.samplewise_gyro_prediction =
+      params.declare<bool>("samplewise_gyro_prediction", config.lio.samplewise_gyro_prediction);
   config.lio.min_beta = params.declare<double>("min_beta", config.lio.min_beta);
   config.lio.gait_speed_prior = params.declare<bool>("gait_speed_prior", config.lio.gait_speed_prior);
   config.lio.gait_window_sec = params.declare<double>("gait_window_sec", config.lio.gait_window_sec);
@@ -224,6 +228,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       "degeneracy_multiplicity_relative_gap", config.lio.degeneracy_multiplicity_relative_gap);
   config.lio.degeneracy_prior_weight =
       params.declare<double>("degeneracy_prior_weight", config.lio.degeneracy_prior_weight);
+  config.lio.degeneracy_translation_only =
+      params.declare<bool>("degeneracy_translation_only", config.lio.degeneracy_translation_only);
   config.lio.degeneracy_persistence_gate =
       params.declare<bool>("degeneracy_persistence_gate", config.lio.degeneracy_persistence_gate);
   const auto degeneracy_persistence_min_scans = params.declare<int>(
@@ -393,6 +399,10 @@ DriverConfig declare_driver_config(Parameters& params) {
   // ---- localizability-aware ICP weighting (fork addition; default-off) ----
   config.lio.localizability_weighting =
       params.declare<bool>("localizability_weighting", config.lio.localizability_weighting);
+  config.lio.point_to_plane_diagnostics =
+      params.declare<bool>("point_to_plane_diagnostics", config.lio.point_to_plane_diagnostics);
+  config.lio.sector_consistency_max_correspondence_distance = params.declare<double>(
+      "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);
   config.lio.localizability_boost =
       params.declare<double>("localizability_boost", config.lio.localizability_boost);
   config.lio.localizability_min_step_m =

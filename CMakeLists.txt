@@ -132,6 +132,13 @@ else()
       target_link_libraries(test_localizability_weighting rko_lio::core)
     endif()
     ament_add_gtest(
+      test_point_to_plane_diagnostics
+      test/test_point_to_plane_diagnostics.cpp)
+    if(TARGET test_point_to_plane_diagnostics)
+      # TBB::tbb: the test limits the thread count with tbb::global_control.
+      target_link_libraries(test_point_to_plane_diagnostics rko_lio::core TBB::tbb)
+    endif()
+    ament_add_gtest(
       test_refine_keypoints
       test/test_refine_keypoints.cpp)
     if(TARGET test_refine_keypoints)
