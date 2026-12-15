@@ -71,6 +71,9 @@ core::Vector3dVector point_cloud_to_eigen(const PointCloudView& cloud);
 std::tuple<core::Vector3dVector, std::vector<double>> point_cloud_to_eigen_with_timestamps(
     const PointCloudView& cloud);
 
+// Whether the cloud has one of the per-point time fields point_cloud_to_eigen_with_timestamps reads.
+bool point_cloud_has_timestamps(const PointCloudView& cloud);
+
 // uint16 "reflectivity", else float32 "intensity", else empty.
 std::vector<float> point_cloud_to_intensity(const PointCloudView& cloud);
 

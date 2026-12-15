@@ -88,6 +88,12 @@ std::tuple<core::Timestamps, core::Vector3dVector> process_lidar_frame(const Poi
                                                                        const core::Nsec header_stamp,
                                                                        const bool deskew,
                                                                        const core::TimestampProcessingConfig& config) {
+  if (deskew && config.azimuth_spin != 0 && !point_cloud_has_timestamps(cloud)) {
+    // A spinning LiDAR's cloud without per-point time: the time from each point's azimuth.
+    core::Vector3dVector scan = point_cloud_to_eigen(cloud);
+    core::Timestamps timestamps = core::timestamps_from_azimuth(scan, header_stamp, config);
+    return {std::move(timestamps), std::move(scan)};
+  }
   if (deskew) {
     const auto& [scan, raw_timestamps] = point_cloud_to_eigen_with_timestamps(cloud);
     const core::Timestamps& timestamps = core::process_timestamps(raw_timestamps, header_stamp, config);

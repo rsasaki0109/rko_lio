@@ -129,4 +129,36 @@ Timestamps process_timestamps(const std::vector<double>& raw_timestamps,
       "TimestampProcessingConfig does not cover this particular case of data. Please investigate, modify "
       "the config, or open an issue.");
 }
+
+Timestamps timestamps_from_azimuth(const Vector3dVector& points,
+                                   const Nsec header_stamp,
+                                   const TimestampProcessingConfig& config) {
+  if (config.azimuth_spin == 0) {
+    throw std::invalid_argument("timestamps_from_azimuth: azimuth_spin is 0 (off).");
+  }
+  if (!(config.scan_period_seconds > 0.0)) {
+    throw std::invalid_argument("timestamps_from_azimuth: scan_period_seconds must be positive.");
+  }
+  if (points.empty()) {
+    throw std::invalid_argument("timestamps_from_azimuth: no points.");
+  }
+  constexpr double two_pi = 2.0 * M_PI;
+  const double header_azimuth = config.azimuth_at_header_deg * M_PI / 180.0;
+  const double spin = config.azimuth_spin > 0 ? 1.0 : -1.0;
+  const Nsec offset = std::chrono::duration_cast<Nsec>(std::chrono::duration<double>(config.offset_seconds));
+  const Nsec reference = header_stamp + offset;
+  Timestamps result{.min = Nsec::max(), .max = Nsec::min(), .times = TimestampVector(points.size())};
+  for (std::size_t i = 0; i < points.size(); ++i) {
+    const double azimuth = std::atan2(points[i].y(), points[i].x());
+    // Angle swept since the header azimuth, in the spin direction, wrapped to [-pi, pi).
+    double swept = spin * (header_azimuth - azimuth);
+    swept = swept - two_pi * std::floor((swept + M_PI) / two_pi);
+    const Nsec time = reference + std::chrono::duration_cast<Nsec>(
+                                      std::chrono::duration<double>(swept / two_pi * config.scan_period_seconds));
+    result.times[i] = time;
+    result.min = std::min(result.min, time);
+    result.max = std::max(result.max, time);
+  }
+  return result;
+}
 } // namespace rko_lio::core

@@ -208,6 +208,29 @@ The same overrides are surfaced as ROS launch arguments under the ``lidar_timest
    lidar_timestamps.force_absolute: false
    lidar_timestamps.force_relative: false
 
+Spinning LiDAR without per-point time (fork addition)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some clouds of a spinning LiDAR carry no per-point time (KITTI raw, or Velodyne clouds converted without the
+``time`` field), so they cannot be deskewed and the motion during the sweep smears the scan.
+With ``lidar_timestamps.azimuth_spin`` set, each point's time is taken from its azimuth instead, when
+``deskew`` is on and the cloud has no time field (a cloud with one keeps its own times):
+
+.. code-block:: yaml
+
+   deskew: true
+   lidar_timestamps.azimuth_spin: clockwise      # none (default) | clockwise | counterclockwise, seen from above
+   lidar_timestamps.scan_period_seconds: 0.1     # one revolution
+   lidar_timestamps.azimuth_at_header_deg: 0.0   # where the head faced at the header stamp (LiDAR frame, 0 = +x)
+
+A point at ``azimuth_at_header_deg`` gets the header stamp; the others are up to half a revolution before or
+after it. Velodyne heads spin clockwise. KITTI raw stamps each scan when the head faces forward
+(``azimuth_at_header_deg: 0``).
+
+On KITTI raw 2011_09_30 drive 0018 (odometry sequence 05, 2.2 km) and drive 0027 (07, 0.7 km), LiDAR + IMU,
+OXTS as reference, this lowered the KITTI drift from 0.85 % to 0.71 % (05) and from 0.66 % to 0.47 % (07);
+spinning the wrong way raised it to 1.3 % (05).
+
 (They can also be written as a nested mapping ``lidar_timestamps:\n  force_absolute: true`` -- ``launch_ros`` flattens nested dicts before passing them as parameter overrides, so both forms are equivalent.)
 
 Photometric registration (ROS, fork addition)

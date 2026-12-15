@@ -273,6 +273,7 @@ If your LiDAR per-point timestamps confuse the heuristic
 
 If startup throws ``Runtime Error: TimestampProcessingConfig does not cover this particular case of data``, see :ref:`Configuring -> LiDAR per-point timestamps <config-lidar-timestamps>` for the override knobs.
 The ROS parameters are ``lidar_timestamps.multiplier_to_seconds`` / ``lidar_timestamps.force_absolute`` / ``lidar_timestamps.force_relative``.
+A spinning LiDAR whose clouds have no per-point time can get one from the azimuth with ``lidar_timestamps.azimuth_spin`` (see the same page).
 
 References
 ----------

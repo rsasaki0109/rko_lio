@@ -52,7 +52,32 @@ struct TimestampProcessingConfig {
   double offset_seconds = 0;
   bool force_absolute = false;
   bool force_relative = false;
+  /**
+   * For a spinning LiDAR whose clouds carry no per-point time (e.g. KITTI raw, or clouds converted
+   * without the time field): derive each point's time from its azimuth in the LiDAR frame.
+   * 0 = off, +1 = the head spins clockwise seen from above (azimuth decreases with time, e.g.
+   * Velodyne), -1 = counter-clockwise. Only used when deskewing and the cloud has no time field.
+   */
+  int azimuth_spin = 0;
+  /** One revolution, seconds (10 Hz sensor: 0.1). */
+  double scan_period_seconds = 0.1;
+  /**
+   * Azimuth (degrees, LiDAR frame, 0 = +x, counter-clockwise positive) the head faced at the
+   * header stamp. KITTI raw stamps each scan when the head faces forward: 0.
+   */
+  double azimuth_at_header_deg = 0.0;
 };
+
+/**
+ * Per-point times from azimuth for a spinning LiDAR (config.azimuth_spin != 0): a point at the
+ * header azimuth gets the header stamp; others are up to half a revolution before or after it.
+ * config.offset_seconds is applied as in process_timestamps.
+ * @throws std::invalid_argument when config.azimuth_spin is 0, the period is not positive or there
+ * are no points.
+ */
+Timestamps timestamps_from_azimuth(const Vector3dVector& points,
+                                   const Nsec header_stamp,
+                                   const TimestampProcessingConfig& config);
 
 /**
  * Process raw timestamps and calculates absolute timestamps in nanoseconds.
