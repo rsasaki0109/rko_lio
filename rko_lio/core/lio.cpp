@@ -941,9 +941,10 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
     }
   }
   lidar_state.time = current_lidar_time;
-  if (!config.dead_reckon_dropped_scans) {
+  if (!dead_reckoning_allowed(current_lidar_time)) {
     lidar_state.velocity.setZero();
   }
+  _drop_streak_start.reset();
   lidar_state.angular_velocity.setZero();
   lidar_state.linear_acceleration.setZero();
   // [v0.8 Phase 1, diagnostic-only] the local map was just cleared and
@@ -974,8 +975,25 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
   return filtered_frame;
 }
 
+bool LIO::dead_reckoning_allowed(const Nsec& current_lidar_time) const {
+  if (!config.dead_reckon_dropped_scans) {
+    return false;
+  }
+  if (config.dead_reckon_max_sec <= 0.0 || !_drop_streak_start.has_value()) {
+    return true;
+  }
+  return to_seconds(current_lidar_time - *_drop_streak_start) <= config.dead_reckon_max_sec;
+}
+
 Vector3dVector LIO::drop_failed_scan(const Nsec& current_lidar_time, const std::string& reason) {
-  if (config.dead_reckon_dropped_scans && lidar_state.time > EPSILON_TIME && interval_stats.imu_count > 0 &&
+  if (!_drop_streak_start.has_value()) {
+    _drop_streak_start = lidar_state.time;
+  }
+  const bool carry = dead_reckoning_allowed(current_lidar_time);
+  if (config.dead_reckon_dropped_scans && !carry) {
+    lidar_state.velocity.setZero(); // past dead_reckon_max_sec: hold the pose, stop carrying the velocity
+  }
+  if (carry && lidar_state.time > EPSILON_TIME && interval_stats.imu_count > 0 &&
       current_lidar_time > lidar_state.time) {
     // Keep this interval's IMU propagation: pose as predicted, body velocity v + a dt seen from the new attitude.
     const double dt = to_seconds(current_lidar_time - lidar_state.time);
@@ -1248,9 +1266,12 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     // When the IMU kept streaming through the gap, re-anchor at the pose it propagated:
     // re-anchoring at the pre-gap pose loses the motion made during the gap, and the
     // next scans then register from a stale heading and position.
+    if (!_drop_streak_start.has_value()) {
+      _drop_streak_start = lidar_state.time;
+    }
     if (interval_stats.imu_count > 0) {
       lidar_state.pose = imu_state.pose;
-      if (config.dead_reckon_dropped_scans) {
+      if (dead_reckoning_allowed(current_lidar_time)) {
         // the IMU propagated through the gap: keep its velocity too (and do not predict it again)
         lidar_state.velocity = imu_state.velocity;
         lidar_state.time = current_lidar_time;
@@ -2930,6 +2951,7 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
   poses_with_timestamps.emplace_back(lidar_state.time, lidar_state.pose);
   record_output_pose(true);
   _consecutive_registration_failures = 0;
+  _drop_streak_start.reset();
 
   return preproc_result.filtered_frame;
 }
