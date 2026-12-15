@@ -844,6 +844,10 @@ void LIO::relevel_local_frame(const Sophus::SO3d& correction, const Eigen::Vecto
   for (auto& [_, world_accel] : _gravity_alignment_window) {
     world_accel = correction * world_accel;
   }
+  for (auto& sample : _gravity_vc_window) {
+    sample.world_accel = correction * sample.world_accel;
+    sample.world_velocity = correction * sample.world_velocity;
+  }
 }
 
 void LIO::record_output_pose(const bool registered) {
@@ -923,6 +927,7 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
   map.clear();
   bump_map.clear();
   _inertial_window.reset();
+  _gravity_vc_window.clear();
   lidar_state.pose = recovery_pose;
   if (config.relevel_on_reset && _body_accel_window.size() >= 10 &&
       to_seconds(_body_accel_window.back().first - _body_accel_window.front().first) >=
@@ -935,6 +940,7 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
     if (level.valid) {
       lidar_state.pose.so3() = level.correction * lidar_state.pose.so3();
       _gravity_alignment_window.clear(); // world-frame samples of the old attitude
+      _gravity_vc_window.clear();
       ++reset_relevel_count;
       reset_relevel_last_tilt_rad = level.tilt_rad;
       std::cout << "[INFO] Local reset re-levelled by " << level.tilt_rad * 180.0 / M_PI << " deg.\n";
@@ -1006,6 +1012,7 @@ Vector3dVector LIO::drop_failed_scan(const Nsec& current_lidar_time, const std::
   }
   lidar_state.time = current_lidar_time;
   _inertial_window.reset();
+  _gravity_vc_window.clear(); // the registered velocity is broken across a dropped scan
   // [v0.8 Phase 1, diagnostic-only] no ICP solve happened for the dropped scan.
   lidar_state.icp_diagnostics = std::nullopt;
   _persistent_weak_direction_tracker.reset();
@@ -2597,7 +2604,64 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
         ++gyro_bias_update_count;
       }
     }
-    if (config.gravity_window_alignment && interval_stats.imu_count > 0) {
+    if (config.gravity_window_alignment && config.gravity_window_velocity_compensation &&
+        interval_stats.imu_count > 0 && lidar_state.time > EPSILON_TIME && current_lidar_time > lidar_state.time) {
+      const double interval_dt = to_seconds(current_lidar_time - lidar_state.time);
+      const Eigen::Vector3d interval_mean_accel = interval_stats.imu_acceleration_sum / interval_stats.imu_count;
+      _gravity_vc_window.push_back(GravityVcSample{
+          current_lidar_time, interval_dt, optimized_pose.so3() * interval_mean_accel,
+          (optimized_pose.translation() - lidar_state.pose.translation()) / interval_dt});
+      while (!_gravity_vc_window.empty() &&
+             to_seconds(current_lidar_time - _gravity_vc_window.front().time) > config.gravity_window_sec) {
+        _gravity_vc_window.pop_front();
+      }
+      const std::size_t k = static_cast<std::size_t>(std::max(1, config.gravity_window_velocity_scans));
+      const double window_span = to_seconds(current_lidar_time - _gravity_vc_window.front().time) +
+                                 _gravity_vc_window.front().dt;
+      if (window_span >= 0.5 * config.gravity_window_sec && _gravity_vc_window.size() >= std::max<std::size_t>(10, 4 * k)) {
+        ++gravity_alignment_attempt_count;
+        Eigen::Vector3d accel_integral = Eigen::Vector3d::Zero();
+        double total_dt = 0.0;
+        for (const auto& sample : _gravity_vc_window) {
+          accel_integral += sample.world_accel * sample.dt;
+          total_dt += sample.dt;
+        }
+        // velocity and time (interval middle) at both ends, each the mean of k intervals
+        Eigen::Vector3d v_first = Eigen::Vector3d::Zero(), v_last = Eigen::Vector3d::Zero();
+        double t_first = 0.0, t_last = 0.0;
+        const std::size_t n = _gravity_vc_window.size();
+        for (std::size_t i = 0; i < k; ++i) {
+          const auto& a = _gravity_vc_window[i];
+          const auto& b = _gravity_vc_window[n - 1 - i];
+          v_first += a.world_velocity;
+          v_last += b.world_velocity;
+          t_first += to_seconds(a.time) - 0.5 * a.dt;
+          t_last += to_seconds(b.time) - 0.5 * b.dt;
+        }
+        v_first /= static_cast<double>(k);
+        v_last /= static_cast<double>(k);
+        const double velocity_span = (t_last - t_first) / static_cast<double>(k);
+        // accelerometer mean over the same span as the velocity change: drop half of each end group
+        const Eigen::Vector3d mean_world_accel =
+            accel_integral / total_dt - (velocity_span > 0.0 ? Eigen::Vector3d((v_last - v_first) / velocity_span)
+                                                             : Eigen::Vector3d::Zero());
+        const bool relevel = config.gravity_alignment_relevel_map;
+        const GravityAlignmentCorrection alignment = compute_gravity_alignment_correction(
+            mean_world_accel, GRAVITY_MAG, config.gravity_alignment_max_magnitude_deviation,
+            relevel ? 1.0 : config.gravity_alignment_gain,
+            relevel ? config.gravity_alignment_max_plausible_tilt_rad : config.gravity_alignment_max_correction_rad,
+            config.gravity_alignment_max_plausible_tilt_rad);
+        if (alignment.valid && (!relevel || alignment.tilt_rad >= config.gravity_alignment_relevel_min_tilt_rad)) {
+          ++gravity_alignment_applied_count;
+          gravity_alignment_last_tilt_rad = alignment.tilt_rad;
+          gravity_alignment_correction_rad_sum += alignment.correction.log().norm();
+          if (relevel) {
+            relevel_local_frame(alignment.correction, optimized_pose.translation());
+          }
+          optimized_pose.so3() = alignment.correction * optimized_pose.so3();
+        }
+      }
+    } else if (config.gravity_window_alignment && interval_stats.imu_count > 0) {
       const Eigen::Vector3d interval_mean_accel = interval_stats.imu_acceleration_sum / interval_stats.imu_count;
       const Eigen::Vector3d interval_mean_ang_vel_world =
           optimized_pose.so3() * (interval_stats.angular_velocity_sum / interval_stats.imu_count);

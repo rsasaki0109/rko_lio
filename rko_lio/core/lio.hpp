@@ -538,6 +538,17 @@ public:
      *  the alignment goes dormant instead of injecting a false correction. */
     double gravity_alignment_max_yaw_rate_rad_s = 0.05;
 
+    /** gravity_window_alignment for a vehicle: over the window the world-frame accelerometer mean
+     *  is gravity plus the mean acceleration, and the mean acceleration is the velocity change over
+     *  the window divided by its length, whatever the motion (braking, turning). With this on, that
+     *  velocity change, measured by the registered positions (the mean velocity of the first and of
+     *  the last gravity_window_velocity_scans intervals), is subtracted, every interval is kept
+     *  (gravity_alignment_max_yaw_rate_rad_s is unused) and the window restarts after a dropped
+     *  scan or a reset. Without it a car's acceleration and braking read as tilt (Boreas-RT:
+     *  height error -27 -> -49 m over 2 km). */
+    bool gravity_window_velocity_compensation = false;
+    int gravity_window_velocity_scans = 5;
+
     /** Apply the gravity alignment as a rigid re-levelling of the local frame instead of
      *  rotating only the new pose: the pose, the previous pose, the local map and the window
      *  are all rotated about the current position. A pose-only correction disagrees with the
@@ -1395,6 +1406,15 @@ private:
   /** Sliding window of (scan time, world-frame raw-accelerometer interval mean) samples for
    *  gravity_window_alignment. Entries older than gravity_window_sec are dropped each scan. */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _gravity_alignment_window;
+  /** gravity_window_velocity_compensation: per scan interval its end time, length (s), world-frame
+   *  accelerometer mean and registered world-frame mean velocity. */
+  struct GravityVcSample {
+    Nsec time;
+    double dt;
+    Eigen::Vector3d world_accel;
+    Eigen::Vector3d world_velocity;
+  };
+  std::deque<GravityVcSample> _gravity_vc_window;
   /** Body-frame accelerometer samples (bias-corrected) of the last gravity_window_sec, and their
    *  sum (relevel_on_reset). */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _body_accel_window;
