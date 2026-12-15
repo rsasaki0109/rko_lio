@@ -230,6 +230,10 @@ after it. Velodyne heads spin clockwise. KITTI raw stamps each scan when the hea
 On KITTI raw 2011_09_30 drive 0018 (odometry sequence 05, 2.2 km) and drive 0027 (07, 0.7 km), LiDAR + IMU,
 OXTS as reference, this lowered the KITTI drift from 0.85 % to 0.71 % (05) and from 0.66 % to 0.47 % (07);
 spinning the wrong way raised it to 1.3 % (05).
+With the per-point times, the first-point voxel sampler (``centered_voxel_downsample: false``, the sampler upstream
+RKO-LIO uses) did better than the default centred one on both: APE 1.80 m / drift 0.74 % (05) and 0.37 m / 0.49 % (07),
+against upstream RKO-LIO 0.4.3 at 2.35 m / 0.80 % and 0.55 m / 0.62 %. With the voxel size at 0.9, 0.95, 1.0, 1.05 and
+1.1 m, each of the five runs had a lower APE and drift than each of upstream's five.
 
 (They can also be written as a nested mapping ``lidar_timestamps:\n  force_absolute: true`` -- ``launch_ros`` flattens nested dicts before passing them as parameter overrides, so both forms are equivalent.)
 
