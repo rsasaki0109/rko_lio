@@ -150,6 +150,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["reset_correspondence_distance"] = nlohmann_json_t.reset_correspondence_distance;
   nlohmann_json_j["reset_wide_scans"] = nlohmann_json_t.reset_wide_scans;
   nlohmann_json_j["dead_reckon_dropped_scans"] = nlohmann_json_t.dead_reckon_dropped_scans;
+  nlohmann_json_j["dead_reckon_max_sec"] = nlohmann_json_t.dead_reckon_max_sec;
   nlohmann_json_j["localizability_weighting"] = nlohmann_json_t.localizability_weighting;
   nlohmann_json_j["point_to_plane_diagnostics"] = nlohmann_json_t.point_to_plane_diagnostics;
   nlohmann_json_j["sector_consistency_max_correspondence_distance"] =
@@ -336,6 +337,7 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   nlohmann_json_j.at("reset_correspondence_distance").get_to(nlohmann_json_t.reset_correspondence_distance);
   nlohmann_json_j.at("reset_wide_scans").get_to(nlohmann_json_t.reset_wide_scans);
   nlohmann_json_j.at("dead_reckon_dropped_scans").get_to(nlohmann_json_t.dead_reckon_dropped_scans);
+  nlohmann_json_j.at("dead_reckon_max_sec").get_to(nlohmann_json_t.dead_reckon_max_sec);
   nlohmann_json_j.at("localizability_weighting").get_to(nlohmann_json_t.localizability_weighting);
   if (nlohmann_json_j.contains("point_to_plane_diagnostics")) {
     nlohmann_json_j.at("point_to_plane_diagnostics").get_to(nlohmann_json_t.point_to_plane_diagnostics);

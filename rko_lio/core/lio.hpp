@@ -579,6 +579,11 @@ public:
      *  settles near "no motion" (Boreas, 22 m/s after a 60-s blackout: ~15 s at 0.3..0.6 m/s).
      *  Dead reckoning with the IMU's own errors; meant with a good IMU or a short blind stretch. */
     bool dead_reckon_dropped_scans = false;
+    /** Longest LiDAR-blind stretch (s, from the last accepted scan) that dead_reckon_dropped_scans
+     *  carries on the IMU. Past it the dropped scans and the next reset behave as with the option
+     *  off (pose held, velocity zero): a long blind stretch on a poor IMU (a boat's AHRS through 15 min
+     *  at sea) carries a velocity far off. 0: no cap. */
+    double dead_reckon_max_sec = 0.0;
 
     /** Accelerometer-consistency velocity gate (see kinematic_velocity_gate.hpp). Clamps the
      *  per-scan velocity change along the previous motion direction to the measured body
@@ -1309,6 +1314,11 @@ private:
 
   /** Consecutive scan registration failures since the last accepted scan. */
   int _consecutive_registration_failures = 0;
+
+  /** Time of the last accepted scan when the current run of dropped scans began (dead_reckon_max_sec). */
+  std::optional<Nsec> _drop_streak_start;
+  /** True while dead_reckon_dropped_scans may carry this dropped / reset scan on the IMU. */
+  bool dead_reckoning_allowed(const Nsec& current_lidar_time) const;
 
   /** Stateful weak-direction confirmation gate for the opt-in degeneracy solve. */
   PersistentWeakDirectionTracker _persistent_weak_direction_tracker;
