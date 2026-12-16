@@ -139,3 +139,51 @@ TEST_CASE("process_timestamps: empty raw_timestamps throws instead of UB", "[pro
   const Nsec header = ns_from_seconds(1234.0);
   REQUIRE_THROWS_AS(process_timestamps(empty, header, {}), std::invalid_argument);
 }
+
+TEST_CASE("timestamps_from_azimuth: clockwise spin, header facing forward", "[process_timestamps]") {
+  // 10 Hz, clockwise seen from above: left (+y) comes a quarter turn before forward, right after.
+  TimestampProcessingConfig cfg;
+  cfg.azimuth_spin = 1;
+  cfg.scan_period_seconds = 0.1;
+  const Nsec header(1'000'000'000'000LL);
+  const rko_lio::core::Vector3dVector points = {
+      {10.0, 0.0, 0.0}, {0.0, 10.0, 0.0}, {0.0, -10.0, 0.0}, {-10.0, 1e-9, 0.0}, {-10.0, -1e-9, 0.0}};
+  const auto ts = rko_lio::core::timestamps_from_azimuth(points, header, cfg);
+  REQUIRE(ts.times.size() == points.size());
+  const auto rel = [&](std::size_t i) { return to_seconds(ts.times[i] - header); };
+  REQUIRE_THAT(rel(0), WithinAbs(0.0, 1e-9));
+  REQUIRE_THAT(rel(1), WithinAbs(-0.025, 1e-9));
+  REQUIRE_THAT(rel(2), WithinAbs(0.025, 1e-9));
+  // Just left of straight back is the start of the revolution, just right of it the end.
+  REQUIRE_THAT(rel(3), WithinAbs(-0.05, 1e-6));
+  REQUIRE_THAT(rel(4), WithinAbs(0.05, 1e-6));
+  REQUIRE(ts.min == ts.times[3]);
+  REQUIRE(ts.max == ts.times[4]);
+}
+
+TEST_CASE("timestamps_from_azimuth: counter-clockwise spin, header azimuth and offset", "[process_timestamps]") {
+  TimestampProcessingConfig cfg;
+  cfg.azimuth_spin = -1;
+  cfg.scan_period_seconds = 0.2;
+  cfg.azimuth_at_header_deg = 90.0;
+  cfg.offset_seconds = 0.01;
+  const Nsec header(5'000'000'000LL);
+  const rko_lio::core::Vector3dVector points = {{0.0, 3.0, 0.0}, {3.0, 0.0, 1.0}, {-3.0, 0.0, -1.0}};
+  const auto ts = rko_lio::core::timestamps_from_azimuth(points, header, cfg);
+  const auto rel = [&](std::size_t i) { return to_seconds(ts.times[i] - header); };
+  REQUIRE_THAT(rel(0), WithinAbs(0.01, 1e-9));
+  // Counter-clockwise from +y: -x (180 deg) comes a quarter turn after, +x a quarter turn before.
+  REQUIRE_THAT(rel(1), WithinAbs(0.01 - 0.05, 1e-9));
+  REQUIRE_THAT(rel(2), WithinAbs(0.01 + 0.05, 1e-9));
+}
+
+TEST_CASE("timestamps_from_azimuth: rejects bad input", "[process_timestamps]") {
+  TimestampProcessingConfig cfg;
+  const rko_lio::core::Vector3dVector points = {{1.0, 0.0, 0.0}};
+  REQUIRE_THROWS_AS(rko_lio::core::timestamps_from_azimuth(points, Nsec(0), cfg), std::invalid_argument);
+  cfg.azimuth_spin = 1;
+  cfg.scan_period_seconds = 0.0;
+  REQUIRE_THROWS_AS(rko_lio::core::timestamps_from_azimuth(points, Nsec(0), cfg), std::invalid_argument);
+  cfg.scan_period_seconds = 0.1;
+  REQUIRE_THROWS_AS(rko_lio::core::timestamps_from_azimuth({}, Nsec(0), cfg), std::invalid_argument);
+}

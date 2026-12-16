@@ -710,6 +710,24 @@ DriverConfig declare_driver_config(Parameters& params) {
   timestamps.offset_seconds = params.declare<double>("lidar_timestamps.offset_seconds", timestamps.offset_seconds);
   timestamps.force_absolute = params.declare<bool>("lidar_timestamps.force_absolute", timestamps.force_absolute);
   timestamps.force_relative = params.declare<bool>("lidar_timestamps.force_relative", timestamps.force_relative);
+  const std::string azimuth_spin = params.declare<std::string>("lidar_timestamps.azimuth_spin", "none");
+  if (azimuth_spin == "none") {
+    timestamps.azimuth_spin = 0;
+  } else if (azimuth_spin == "clockwise") {
+    timestamps.azimuth_spin = 1;
+  } else if (azimuth_spin == "counterclockwise") {
+    timestamps.azimuth_spin = -1;
+  } else {
+    throw std::invalid_argument("lidar_timestamps.azimuth_spin must be none, clockwise or counterclockwise, not '" +
+                                azimuth_spin + "'");
+  }
+  timestamps.scan_period_seconds =
+      params.declare<double>("lidar_timestamps.scan_period_seconds", timestamps.scan_period_seconds);
+  if (timestamps.azimuth_spin != 0 && !(timestamps.scan_period_seconds > 0.0)) {
+    throw std::invalid_argument("lidar_timestamps.scan_period_seconds must be positive");
+  }
+  timestamps.azimuth_at_header_deg =
+      params.declare<double>("lidar_timestamps.azimuth_at_header_deg", timestamps.azimuth_at_header_deg);
 
   config.extrinsic_imu2base = parse_extrinsic(params, "imu");
   config.extrinsic_lidar2base = parse_extrinsic(params, "lidar");

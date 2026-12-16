@@ -63,7 +63,22 @@ private:
 std::size_t point_count(const PointCloudView& cloud) {
   return static_cast<std::size_t>(cloud.height) * cloud.width;
 }
+
+const PointField* find_timestamp_field(const PointCloudView& cloud) {
+  for (const PointField& field : cloud.fields) {
+    // offset_time: Livox ROS driver (uint32 nanoseconds from the scan header stamp)
+    if (field.name == "t" || field.name == "timestamp" || field.name == "time" || field.name == "stamps" ||
+        field.name == "offset_time") {
+      if (field.count != 0U) {
+        return &field;
+      }
+    }
+  }
+  return nullptr;
+}
 } // namespace
+
+bool point_cloud_has_timestamps(const PointCloudView& cloud) { return find_timestamp_field(cloud) != nullptr; }
 
 core::Vector3dVector point_cloud_to_eigen(const PointCloudView& cloud) {
   const std::size_t count = point_count(cloud);
@@ -90,17 +105,7 @@ std::tuple<core::Vector3dVector, std::vector<double>> point_cloud_to_eigen_with_
   std::vector<double> raw_timestamps;
   raw_timestamps.reserve(count);
 
-  const PointField* timestamp_field = nullptr;
-  for (const PointField& field : cloud.fields) {
-    // offset_time: Livox ROS driver (uint32 nanoseconds from the scan header stamp)
-    if (field.name == "t" || field.name == "timestamp" || field.name == "time" || field.name == "stamps" ||
-        field.name == "offset_time") {
-      if (field.count != 0U) {
-        timestamp_field = &field;
-        break;
-      }
-    }
-  }
+  const PointField* timestamp_field = find_timestamp_field(cloud);
   if (timestamp_field == nullptr) {
     throw std::invalid_argument("Point cloud needs timestamps for deskewing");
   }

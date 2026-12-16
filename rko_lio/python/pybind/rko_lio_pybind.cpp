@@ -184,7 +184,10 @@ PYBIND11_MODULE(rko_lio_pybind, m) {
       .def_readwrite("multiplier_to_seconds", &TPConfig::multiplier_to_seconds)
       .def_readwrite("offset_seconds", &TPConfig::offset_seconds)
       .def_readwrite("force_absolute", &TPConfig::force_absolute)
-      .def_readwrite("force_relative", &TPConfig::force_relative);
+      .def_readwrite("force_relative", &TPConfig::force_relative)
+      .def_readwrite("azimuth_spin", &TPConfig::azimuth_spin)
+      .def_readwrite("scan_period_seconds", &TPConfig::scan_period_seconds)
+      .def_readwrite("azimuth_at_header_deg", &TPConfig::azimuth_at_header_deg);
 
   m.def(
       "_process_timestamps",
