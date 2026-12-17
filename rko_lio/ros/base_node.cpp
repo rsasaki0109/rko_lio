@@ -155,6 +155,8 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["point_to_plane_diagnostics"] = nlohmann_json_t.point_to_plane_diagnostics;
   nlohmann_json_j["sector_consistency_max_correspondence_distance"] =
       nlohmann_json_t.sector_consistency_max_correspondence_distance;
+  nlohmann_json_j["sector_reject_disagreement"] = nlohmann_json_t.sector_reject_disagreement;
+  nlohmann_json_j["sector_reject_hold_sec"] = nlohmann_json_t.sector_reject_hold_sec;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
   nlohmann_json_j["localizability_min_step_m"] = nlohmann_json_t.localizability_min_step_m;
   nlohmann_json_j["localizability_normal_only"] = nlohmann_json_t.localizability_normal_only;
@@ -345,6 +347,12 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   if (nlohmann_json_j.contains("sector_consistency_max_correspondence_distance")) {
     nlohmann_json_j.at("sector_consistency_max_correspondence_distance")
         .get_to(nlohmann_json_t.sector_consistency_max_correspondence_distance);
+  }
+  if (nlohmann_json_j.contains("sector_reject_disagreement")) {
+    nlohmann_json_j.at("sector_reject_disagreement").get_to(nlohmann_json_t.sector_reject_disagreement);
+  }
+  if (nlohmann_json_j.contains("sector_reject_hold_sec")) {
+    nlohmann_json_j.at("sector_reject_hold_sec").get_to(nlohmann_json_t.sector_reject_hold_sec);
   }
   nlohmann_json_j.at("localizability_boost").get_to(nlohmann_json_t.localizability_boost);
   nlohmann_json_j.at("localizability_min_step_m").get_to(nlohmann_json_t.localizability_min_step_m);
@@ -1381,6 +1389,9 @@ void BaseNode::dump_results_to_disk(const std::filesystem::path& results_dir, co
     if (lio->config.close_scene_max_median_range > 0.0) {
       std::cout << "Close-scene settings used on " << lio->close_scene_scan_count << " registered scans ("
                 << lio->close_scene_fallback_count << " registered again with the base settings)\n";
+    }
+    if (lio->config.sector_reject_disagreement > 0.0) {
+      std::cout << "Scans registered without a disagreeing sector: " << lio->sector_reject_scan_count << "\n";
     }
     if (lio->config.start_standstill_radius > 0.0) {
       std::cout << "Standing still near the start on " << lio->start_standstill_count << " scan intervals\n";

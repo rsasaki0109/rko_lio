@@ -82,6 +82,21 @@ struct SectorConsistency {
  *  LiDAR would leave most angular sectors empty). */
 std::vector<unsigned char> sector_of_points(const std::vector<Eigen::Vector3d>& points);
 
+/** The sector boundaries sector_of_points draws for one point set, to place other points of the
+ *  same scan (the map update's denser points) in the same sectors. Equal-count boundaries become
+ *  azimuth cuts, so a point at a cut may fall in a different sector than the ranking would put
+ *  it. */
+struct SectorBounds {
+  bool equal_angle = true;
+  /** Azimuth (rad) where the unwrapped range starts: the end of the largest gap. */
+  double start = 0.0;
+  /** Unwrapped azimuths at which sectors 1 .. kConsistencySectors - 1 begin. */
+  std::array<double, kConsistencySectors - 1> cuts{};
+  unsigned char sector(const Eigen::Vector3d& point) const;
+};
+
+SectorBounds sector_bounds(const std::vector<Eigen::Vector3d>& points);
+
 /** For each sector s with at least `min_points` correspondences, and as many in the rest r of the
  *  scan: the translation corrections delta = -H^-1 b of both, and their difference along the
  *  eigenvectors of A = (H_s^-1 + H_r^-1)^-1 whose eigenvalue is at least `min_information_share`

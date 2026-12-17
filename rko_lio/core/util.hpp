@@ -126,6 +126,9 @@ struct IcpDiagnostics {
    *  azimuth sector's translation correction disagrees with the rest [m], and that sector (-1 when
    *  no sector had enough points). */
   double plane_sector_disagreement = 0.0;
+  /** Bit s set when sector s was left out of this scan's registration and map update
+   *  (sector_reject_disagreement). */
+  unsigned plane_rejected_sectors = 0;
   int plane_sector = -1;
 };
 

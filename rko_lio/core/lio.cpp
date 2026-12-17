@@ -683,6 +683,7 @@ LIO::LIO(const Config& config_)
   // consume them; the default path pays nothing.
   map.set_compact_points(config.local_map_compact_points);
   map.set_maintain_normals(config.localizability_weighting || config.point_to_plane_diagnostics ||
+                           config.sector_reject_disagreement > 0.0 ||
                            config.keypoint_observability_voxel_multiplier > 0.0 ||
                            (config.close_scene_max_median_range > 0.0 && config.close_scene_localizability_boost > 0.0));
   if (config.gait_speed_prior) {
@@ -1596,6 +1597,10 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
   bool kinematic_blend_suppress_map_update_this_scan = false;
   bool registration_skipped_this_scan = false;
   bool standstill_clamped_this_scan = false;
+  // Sectors left out of this scan's registration and map update (sector_reject_disagreement), and
+  // the boundaries that place the map update's points in them.
+  unsigned rejected_sectors_this_scan = 0;
+  SectorBounds rejected_sector_bounds;
   bool inertial_window_added = false;
   double kinematic_blend_map_update_fraction_this_scan = 1.0;
 
@@ -1784,6 +1789,44 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
                            visual_pose_prior, degeneracy_prior_pose, localizability_axis,
                            scan_config.localizability_boost, use_photometric ? &photometric_terms : nullptr, nullptr);
           ++bump_rotation_fallback_count;
+        }
+      }
+      if (config.sector_reject_disagreement > 0.0 && !registration_skipped_this_scan &&
+          !preproc_result.keypoints.empty()) {
+        // Check the scan registered with all its keypoints; a sector that disagrees with the rest
+        // is held out for sector_reject_hold_sec. With any sector held, register again without it.
+        const double now = to_seconds(current_lidar_time);
+        const Vector3dVector& keypoints = preproc_result.keypoints;
+        const SectorConsistency consistency = sector_consistency(
+            point_to_plane_hessian(keypoints, icp_result.pose, map, config.max_correspondence_distance,
+                                   config.sector_consistency_max_correspondence_distance));
+        if (consistency.sector >= 0 && consistency.disagreement >= config.sector_reject_disagreement) {
+          _sector_reject_until[static_cast<std::size_t>(consistency.sector)] = now + config.sector_reject_hold_sec;
+        }
+        unsigned held = 0;
+        for (std::size_t s = 0; s < kConsistencySectors; ++s) {
+          held |= _sector_reject_until[s] >= now ? (1U << s) : 0U;
+        }
+        if (held != 0) {
+          const std::vector<unsigned char> sector = sector_of_points(keypoints);
+          Vector3dVector kept;
+          kept.reserve(keypoints.size());
+          for (std::size_t i = 0; i < keypoints.size(); ++i) {
+            if ((held & (1U << sector[i])) == 0) {
+              kept.push_back(keypoints[i]);
+            }
+          }
+          if (kept.size() >= std::max<std::size_t>(1, config.min_icp_keypoints)) {
+            icp_result = icp(kept, map, initial_guess, scan_config, kf_step.info, 1,
+                             _persistent_weak_direction_tracker.state(),
+                             config.degeneracy_adaptive_iteration_budget && _adaptive_iteration_hold_remaining > 0,
+                             visual_pose_prior, degeneracy_prior_pose, localizability_axis,
+                             scan_config.localizability_boost, use_photometric ? &photometric_terms : nullptr,
+                             use_bump ? &bump_terms : nullptr);
+            rejected_sectors_this_scan = held;
+            rejected_sector_bounds = sector_bounds(keypoints);
+            ++sector_reject_scan_count;
+          }
         }
       }
       photometric_patches = icp_result.photometric_patches;
@@ -2871,6 +2914,7 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     }
     lidar_state.icp_diagnostics = IcpDiagnostics{icp_H, icp_b, LocalizabilitySummary::from_hessian(icp_H),
                                                  persistent_direction, degeneracy_intervention_count};
+    lidar_state.icp_diagnostics->plane_rejected_sectors = rejected_sectors_this_scan;
     if (config.point_to_plane_diagnostics) {
       const PointToPlaneHessian plane =
           point_to_plane_hessian(preproc_result.keypoints, lidar_state.pose, map, config.max_correspondence_distance,
@@ -2927,7 +2971,17 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
   if (!(kinematic_gate_corrected_this_scan && config.kinematic_gate_skip_map_update) &&
       !kinematic_blend_suppress_map_update_this_scan && !registration_skipped_this_scan &&
       !standstill_clamped_this_scan) {
-    if (kinematic_blend_map_update_fraction_this_scan >= 1.0) {
+    if (rejected_sectors_this_scan != 0) {
+      // The held sectors' points stay out of the map: a moving object would leave its trail.
+      Vector3dVector kept_map_input;
+      kept_map_input.reserve(map_input.size());
+      for (const auto& point : map_input) {
+        if ((rejected_sectors_this_scan & (1U << rejected_sector_bounds.sector(point))) == 0) {
+          kept_map_input.push_back(point);
+        }
+      }
+      update_maps(kept_map_input, lidar_state.pose, &preproc_result.filtered_frame);
+    } else if (kinematic_blend_map_update_fraction_this_scan >= 1.0) {
       update_maps(map_input, lidar_state.pose, &preproc_result.filtered_frame);
     } else {
       // Uniform deterministic thinning keeps some fresh geometry available without
