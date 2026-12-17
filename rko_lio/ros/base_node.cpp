@@ -761,6 +761,8 @@ void BaseNode::publish_lidar_outputs(const core::Vector3dVector& deskewed_frame)
     msg.header.frame_id = base_frame;
     msg.vector.x = diagnostics->plane_sector_disagreement;
     msg.vector.y = static_cast<double>(diagnostics->plane_sector);
+    // sector_reject_disagreement: bit s set when sector s was left out of this scan.
+    msg.vector.z = static_cast<double>(diagnostics->plane_rejected_sectors);
     sector_consistency_publisher->publish(msg);
   }
 }
