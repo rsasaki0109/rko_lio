@@ -77,6 +77,9 @@ struct OdometryOutput {
   // With point_to_plane_diagnostics: how far one azimuth sector's translation correction disagrees
   // with the rest of the scan's [m] (a moving object that fills part of the scan); NaN without.
   double sector_disagreement = std::numeric_limits<double>::quiet_NaN();
+  // With sector_reject_disagreement: bit s set when sector s was left out of this scan's
+  // registration and map update.
+  unsigned rejected_sectors = 0;
   // Deskewed scan in the LiDAR frame (voxelized by deskewed_scan_voxel_size); empty unless
   // publish_deskewed_scan is set.
   core::Vector3dVector deskewed_scan;

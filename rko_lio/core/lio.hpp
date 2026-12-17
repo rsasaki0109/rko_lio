@@ -40,6 +40,7 @@
 #include "photometric_features.hpp"
 #include "photometric_image.hpp"
 #include "persistent_weak_direction.hpp"
+#include "point_to_plane_diagnostics.hpp"
 #include "selective_visual_fusion.hpp"
 #include "stall_guard.hpp"
 #include "voxel_hash_map.hpp"
@@ -729,6 +730,25 @@ public:
      *  points a moving object makes disagree are the ones that gate would drop. */
     double sector_consistency_max_correspondence_distance = 0.5;
 
+    /** Leave an azimuth sector out of registration and of the map update while the scans'
+     *  sector disagreement (the sector consistency check of point_to_plane_diagnostics.hpp, gated
+     *  by sector_consistency_max_correspondence_distance) has a median of at least this much (m)
+     *  over the last sector_reject_window_sec, and for sector_reject_hold_sec after. The sector
+     *  left out is the one the scans above the threshold in that window name most often. A
+     *  moving object that fills part of the scan (a vehicle alongside) then neither pulls the
+     *  pose nor leaves its trail in the map. The check is always made on the scan registered with
+     *  all its keypoints; a scan with a held sector is then registered again without it, from the
+     *  same initial guess. The median keeps single noisy scans (a corridor, where dropping a
+     *  sector removes needed constraints) from triggering it. 0 = off (default). Maintains the
+     *  map's normals. */
+    double sector_reject_disagreement = 0.0;
+
+    /** Window (s) of the median that sector_reject_disagreement compares. */
+    double sector_reject_window_sec = 1.0;
+
+    /** Seconds a sector stays left out after the last scan that disagreed (sector_reject_disagreement). */
+    double sector_reject_hold_sec = 2.0;
+
     /** Correspondence weight boost for a fully axis-aligned surface normal. */
     double localizability_boost = 30.0;
 
@@ -1219,6 +1239,8 @@ public:
   /** Registered scans that used the close-scene settings (close_scene_max_median_range). */
   std::size_t close_scene_scan_count = 0;
   std::size_t close_scene_fallback_count = 0;
+  /** Scans registered without a disagreeing sector (sector_reject_disagreement). */
+  std::size_t sector_reject_scan_count = 0;
   /** Scan intervals treated as standing still near the start (start_standstill_radius). */
   std::size_t start_standstill_count = 0;
   /** Scans whose keypoints were taken again at the finer voxel (keypoint_shortfall_voxel_multiplier). */
@@ -1401,6 +1423,10 @@ private:
   Eigen::Vector3d _body_accel_window_sum = Eigen::Vector3d::Zero();
   /** Scans still to register coarse-to-fine after a reset (reset_correspondence_distance). */
   int _reset_wide_remaining = 0;
+  /** Scan time (s) until which each azimuth sector stays left out (sector_reject_disagreement). */
+  std::array<double, kConsistencySectors> _sector_reject_until{-1e300, -1e300, -1e300, -1e300};
+  /** The last sector_reject_window_sec of checks: (scan time s, disagreement m, sector). */
+  std::deque<std::tuple<double, double, int>> _sector_reject_window;
   /** The configuration with the close_scene_* keys applied, built on the first close scan. */
   std::optional<Config> _close_scene_config;
   /** keypoint_observability_log_path's stream, opened on the first checked scan. */

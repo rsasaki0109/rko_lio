@@ -242,6 +242,9 @@ void OfflineDriver::process_ready_frames() {
       if (state.icp_diagnostics.has_value() && state.icp_diagnostics->plane_computed) {
         output.sector_disagreement = state.icp_diagnostics->plane_sector_disagreement;
       }
+      if (state.icp_diagnostics.has_value()) {
+        output.rejected_sectors = state.icp_diagnostics->plane_rejected_sectors;
+      }
       if (config_.publish_deskewed_scan) {
         output.deskewed_scan = config_.deskewed_scan_voxel_size > 0.0
                                    ? core::voxel_down_sample(deskewed_frame, config_.deskewed_scan_voxel_size)

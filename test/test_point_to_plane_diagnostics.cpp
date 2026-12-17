@@ -18,6 +18,7 @@ namespace {
 using rko_lio::core::kConsistencySectors;
 using rko_lio::core::point_to_plane_hessian;
 using rko_lio::core::PointToPlaneHessian;
+using rko_lio::core::sector_bounds;
 using rko_lio::core::sector_consistency;
 using rko_lio::core::sector_of_points;
 using rko_lio::core::SectorConsistency;
@@ -243,6 +244,45 @@ TEST(SectorConsistency, FullTurnUsesEqualAnglesForwardViewEqualCounts) {
   }
   EXPECT_EQ(forward_sectors.front(), 0);
   EXPECT_EQ(forward_sectors.back(), 3);
+}
+
+TEST(SectorConsistency, BoundsPlaceOtherPointsInTheSameSectors) {
+  // A 70 degree forward view: the bounds of a coarse set place the points of a denser set of the
+  // same view in the sector the ranking of the dense set gives, except at the three cuts.
+  std::vector<Eigen::Vector3d> coarse;
+  std::vector<Eigen::Vector3d> dense;
+  for (int i = 0; i < 400; ++i) {
+    const double a = (-35.0 + 70.0 * i / 399.0) * M_PI / 180.0;
+    coarse.emplace_back(std::cos(a), std::sin(a), 0.0);
+  }
+  for (int i = 0; i < 4000; ++i) {
+    const double a = (-35.0 + 70.0 * i / 3999.0) * M_PI / 180.0;
+    dense.emplace_back(2.0 * std::cos(a), 2.0 * std::sin(a), 1.0);
+  }
+  const auto bounds = sector_bounds(coarse);
+  EXPECT_FALSE(bounds.equal_angle);
+  const auto coarse_sectors = sector_of_points(coarse);
+  for (std::size_t i = 0; i < coarse.size(); ++i) {
+    EXPECT_EQ(bounds.sector(coarse[i]), coarse_sectors[i]) << i;
+  }
+  const auto dense_sectors = sector_of_points(dense);
+  int differ = 0;
+  for (std::size_t i = 0; i < dense.size(); ++i) {
+    differ += bounds.sector(dense[i]) != dense_sectors[i] ? 1 : 0;
+  }
+  EXPECT_LE(differ, 3 * 10); // within a coarse step (10 dense points) of each cut
+  // A full turn: equal angles, as sector_of_points.
+  std::vector<Eigen::Vector3d> full;
+  for (int deg = -180; deg < 180; ++deg) {
+    const double a = deg * M_PI / 180.0;
+    full.emplace_back(std::cos(a), std::sin(a), 0.0);
+  }
+  const auto full_bounds = sector_bounds(full);
+  EXPECT_TRUE(full_bounds.equal_angle);
+  const auto full_sectors = sector_of_points(full);
+  for (std::size_t i = 0; i < full.size(); ++i) {
+    EXPECT_EQ(full_bounds.sector(full[i]), full_sectors[i]) << i;
+  }
 }
 
 } // namespace

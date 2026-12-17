@@ -83,6 +83,60 @@ std::vector<unsigned char> sector_of_points(const std::vector<Eigen::Vector3d>& 
   return sector;
 }
 
+SectorBounds sector_bounds(const std::vector<Eigen::Vector3d>& points) {
+  constexpr double kTwoPi = 2.0 * M_PI;
+  SectorBounds bounds;
+  const std::size_t n = points.size();
+  if (n == 0) {
+    return bounds;
+  }
+  std::vector<double> ordered(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    ordered[i] = std::atan2(points[i].y(), points[i].x());
+  }
+  std::sort(ordered.begin(), ordered.end());
+  double largest_gap = ordered.front() + kTwoPi - ordered.back();
+  std::size_t gap_end = 0;
+  for (std::size_t i = 1; i < n; ++i) {
+    if (ordered[i] - ordered[i - 1] > largest_gap) {
+      largest_gap = ordered[i] - ordered[i - 1];
+      gap_end = i;
+    }
+  }
+  if (kTwoPi - largest_gap > 1.5 * M_PI) {
+    return bounds;
+  }
+  bounds.equal_angle = false;
+  bounds.start = ordered[gap_end];
+  std::vector<double> unwrapped(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    unwrapped[i] = std::fmod(ordered[i] - bounds.start + 2.0 * kTwoPi, kTwoPi);
+  }
+  std::sort(unwrapped.begin(), unwrapped.end());
+  for (std::size_t k = 1; k < kConsistencySectors; ++k) {
+    // The first rank sector_of_points puts in sector k: ceil(k n / sectors).
+    const std::size_t rank = (k * n + kConsistencySectors - 1) / kConsistencySectors;
+    bounds.cuts[k - 1] = unwrapped[std::min(rank, n - 1)];
+  }
+  return bounds;
+}
+
+unsigned char SectorBounds::sector(const Eigen::Vector3d& point) const {
+  constexpr double kTwoPi = 2.0 * M_PI;
+  const double azimuth = std::atan2(point.y(), point.x());
+  if (equal_angle) {
+    const double width = kTwoPi / static_cast<double>(kConsistencySectors);
+    const double shifted = azimuth + 0.5 * width + kTwoPi;
+    return static_cast<unsigned char>(static_cast<std::size_t>(shifted / width) % kConsistencySectors);
+  }
+  const double unwrapped = std::fmod(azimuth - start + 2.0 * kTwoPi, kTwoPi);
+  unsigned char result = 0;
+  for (const double cut : cuts) {
+    result += unwrapped >= cut ? 1 : 0;
+  }
+  return result;
+}
+
 SectorConsistency sector_consistency(const PointToPlaneHessian& hessian,
                                      const double min_information_share,
                                      const std::size_t min_points) {
