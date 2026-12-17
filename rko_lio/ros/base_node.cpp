@@ -157,6 +157,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
       nlohmann_json_t.sector_consistency_max_correspondence_distance;
   nlohmann_json_j["sector_reject_disagreement"] = nlohmann_json_t.sector_reject_disagreement;
   nlohmann_json_j["sector_reject_hold_sec"] = nlohmann_json_t.sector_reject_hold_sec;
+  nlohmann_json_j["sector_reject_window_sec"] = nlohmann_json_t.sector_reject_window_sec;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
   nlohmann_json_j["localizability_min_step_m"] = nlohmann_json_t.localizability_min_step_m;
   nlohmann_json_j["localizability_normal_only"] = nlohmann_json_t.localizability_normal_only;
@@ -353,6 +354,9 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   }
   if (nlohmann_json_j.contains("sector_reject_hold_sec")) {
     nlohmann_json_j.at("sector_reject_hold_sec").get_to(nlohmann_json_t.sector_reject_hold_sec);
+  }
+  if (nlohmann_json_j.contains("sector_reject_window_sec")) {
+    nlohmann_json_j.at("sector_reject_window_sec").get_to(nlohmann_json_t.sector_reject_window_sec);
   }
   nlohmann_json_j.at("localizability_boost").get_to(nlohmann_json_t.localizability_boost);
   nlohmann_json_j.at("localizability_min_step_m").get_to(nlohmann_json_t.localizability_min_step_m);

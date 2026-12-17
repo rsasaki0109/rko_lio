@@ -730,15 +730,21 @@ public:
      *  points a moving object makes disagree are the ones that gate would drop. */
     double sector_consistency_max_correspondence_distance = 0.5;
 
-    /** Leave out of registration and of the map update an azimuth sector whose translation
-     *  correction disagrees with the rest of the scan's by at least this much (m; the sector
-     *  consistency check of point_to_plane_diagnostics.hpp, gated by
-     *  sector_consistency_max_correspondence_distance), for sector_reject_hold_sec after the last
-     *  scan in which it did. A moving object that fills part of the scan (a vehicle alongside)
-     *  then neither pulls the pose nor leaves its trail in the map. A scan with a held sector is
-     *  registered twice: with all keypoints, whose result is checked, then without the held
-     *  sectors from the same initial guess. 0 = off (default). Maintains the map's normals. */
+    /** Leave an azimuth sector out of registration and of the map update while the scans'
+     *  sector disagreement (the sector consistency check of point_to_plane_diagnostics.hpp, gated
+     *  by sector_consistency_max_correspondence_distance) has a median of at least this much (m)
+     *  over the last sector_reject_window_sec, and for sector_reject_hold_sec after. The sector
+     *  left out is the one the scans above the threshold in that window name most often. A
+     *  moving object that fills part of the scan (a vehicle alongside) then neither pulls the
+     *  pose nor leaves its trail in the map. The check is always made on the scan registered with
+     *  all its keypoints; a scan with a held sector is then registered again without it, from the
+     *  same initial guess. The median keeps single noisy scans (a corridor, where dropping a
+     *  sector removes needed constraints) from triggering it. 0 = off (default). Maintains the
+     *  map's normals. */
     double sector_reject_disagreement = 0.0;
+
+    /** Window (s) of the median that sector_reject_disagreement compares. */
+    double sector_reject_window_sec = 1.0;
 
     /** Seconds a sector stays left out after the last scan that disagreed (sector_reject_disagreement). */
     double sector_reject_hold_sec = 2.0;
@@ -1419,6 +1425,8 @@ private:
   int _reset_wide_remaining = 0;
   /** Scan time (s) until which each azimuth sector stays left out (sector_reject_disagreement). */
   std::array<double, kConsistencySectors> _sector_reject_until{-1e300, -1e300, -1e300, -1e300};
+  /** The last sector_reject_window_sec of checks: (scan time s, disagreement m, sector). */
+  std::deque<std::tuple<double, double, int>> _sector_reject_window;
   /** The configuration with the close_scene_* keys applied, built on the first close scan. */
   std::optional<Config> _close_scene_config;
   /** keypoint_observability_log_path's stream, opened on the first checked scan. */

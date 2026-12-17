@@ -1793,15 +1793,42 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
       }
       if (config.sector_reject_disagreement > 0.0 && !registration_skipped_this_scan &&
           !preproc_result.keypoints.empty()) {
-        // Check the scan registered with all its keypoints; a sector that disagrees with the rest
-        // is held out for sector_reject_hold_sec. With any sector held, register again without it.
+        // Check the scan registered with all its keypoints. While the window's median disagreement
+        // reaches the threshold, the sector its scans above the threshold name most often is held
+        // out (for sector_reject_hold_sec after). With any sector held, register again without it.
         const double now = to_seconds(current_lidar_time);
         const Vector3dVector& keypoints = preproc_result.keypoints;
         const SectorConsistency consistency = sector_consistency(
             point_to_plane_hessian(keypoints, icp_result.pose, map, config.max_correspondence_distance,
                                    config.sector_consistency_max_correspondence_distance));
-        if (consistency.sector >= 0 && consistency.disagreement >= config.sector_reject_disagreement) {
-          _sector_reject_until[static_cast<std::size_t>(consistency.sector)] = now + config.sector_reject_hold_sec;
+        _sector_reject_window.emplace_back(now, consistency.disagreement, consistency.sector);
+        while (!_sector_reject_window.empty() &&
+               std::get<0>(_sector_reject_window.front()) < now - config.sector_reject_window_sec) {
+          _sector_reject_window.pop_front();
+        }
+        std::vector<double> values;
+        values.reserve(_sector_reject_window.size());
+        std::array<int, kConsistencySectors> named{};
+        int latest_named = -1;
+        for (const auto& [time, value, sector] : _sector_reject_window) {
+          values.push_back(value);
+          if (sector >= 0 && value >= config.sector_reject_disagreement) {
+            ++named[static_cast<std::size_t>(sector)];
+            latest_named = sector;
+          }
+        }
+        std::sort(values.begin(), values.end());
+        const std::size_t n = values.size();
+        const double median = n % 2 == 1 ? values[n / 2] : 0.5 * (values[n / 2 - 1] + values[n / 2]);
+        if (latest_named >= 0 && median >= config.sector_reject_disagreement) {
+          // Most often named; a tie goes to the latest scan's sector when it is among them.
+          int chosen = latest_named;
+          for (std::size_t s = 0; s < kConsistencySectors; ++s) {
+            if (named[s] > named[static_cast<std::size_t>(chosen)]) {
+              chosen = static_cast<int>(s);
+            }
+          }
+          _sector_reject_until[static_cast<std::size_t>(chosen)] = now + config.sector_reject_hold_sec;
         }
         unsigned held = 0;
         for (std::size_t s = 0; s < kConsistencySectors; ++s) {
