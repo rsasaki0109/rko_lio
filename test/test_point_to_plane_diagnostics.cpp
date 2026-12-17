@@ -18,8 +18,8 @@ namespace {
 using rko_lio::core::kConsistencySectors;
 using rko_lio::core::point_to_plane_hessian;
 using rko_lio::core::PointToPlaneHessian;
-using rko_lio::core::sector_consistency;
 using rko_lio::core::sector_bounds;
+using rko_lio::core::sector_consistency;
 using rko_lio::core::sector_of_points;
 using rko_lio::core::SectorConsistency;
 using rko_lio::core::VoxelHashMap;

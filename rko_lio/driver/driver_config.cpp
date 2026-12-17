@@ -406,7 +406,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);
   config.lio.sector_reject_disagreement =
       params.declare<double>("sector_reject_disagreement", config.lio.sector_reject_disagreement);
-  config.lio.sector_reject_hold_sec = params.declare<double>("sector_reject_hold_sec", config.lio.sector_reject_hold_sec);
+  config.lio.sector_reject_hold_sec =
+      params.declare<double>("sector_reject_hold_sec", config.lio.sector_reject_hold_sec);
   config.lio.sector_reject_window_sec =
       params.declare<double>("sector_reject_window_sec", config.lio.sector_reject_window_sec);
   config.lio.localizability_boost =
