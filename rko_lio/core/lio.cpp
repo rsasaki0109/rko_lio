@@ -3042,12 +3042,18 @@ Vector3dVector LIO::register_scan(const Sophus::SE3d& extrinsic_lidar2base,
                                   const TimestampVector& timestamps,
                                   const std::vector<float>* intensities) {
   _photometric_base_from_cloud = extrinsic_lidar2base;
+  // In the LiDAR's own frame, where its beam elevation angles are defined.
+  Vector3dVector elevation_corrected;
+  if (config.lidar_elevation_offset_deg != 0.0) {
+    elevation_corrected = correct_elevation_offset(scan, config.lidar_elevation_offset_deg * M_PI / 180.0);
+  }
+  const Vector3dVector& lidar_scan = config.lidar_elevation_offset_deg != 0.0 ? elevation_corrected : scan;
   if (extrinsic_lidar2base.log().norm() < EPSILON) {
-    return register_scan(scan, timestamps, intensities);
+    return register_scan(lidar_scan, timestamps, intensities);
   }
 
-  Vector3dVector transformed_scan(scan.size());
-  transform_points(extrinsic_lidar2base, scan, transformed_scan);
+  Vector3dVector transformed_scan(lidar_scan.size());
+  transform_points(extrinsic_lidar2base, lidar_scan, transformed_scan);
   Vector3dVector frame = register_scan(transformed_scan, timestamps, intensities);
   transform_points(extrinsic_lidar2base.inverse(), frame);
   return frame;

@@ -156,6 +156,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
   nlohmann_json_j["sector_consistency_max_correspondence_distance"] =
       nlohmann_json_t.sector_consistency_max_correspondence_distance;
   nlohmann_json_j["sector_reject_disagreement"] = nlohmann_json_t.sector_reject_disagreement;
+  nlohmann_json_j["lidar_elevation_offset_deg"] = nlohmann_json_t.lidar_elevation_offset_deg;
   nlohmann_json_j["sector_reject_hold_sec"] = nlohmann_json_t.sector_reject_hold_sec;
   nlohmann_json_j["sector_reject_window_sec"] = nlohmann_json_t.sector_reject_window_sec;
   nlohmann_json_j["localizability_boost"] = nlohmann_json_t.localizability_boost;
@@ -348,6 +349,9 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
   if (nlohmann_json_j.contains("sector_consistency_max_correspondence_distance")) {
     nlohmann_json_j.at("sector_consistency_max_correspondence_distance")
         .get_to(nlohmann_json_t.sector_consistency_max_correspondence_distance);
+  }
+  if (nlohmann_json_j.contains("lidar_elevation_offset_deg")) {
+    nlohmann_json_j.at("lidar_elevation_offset_deg").get_to(nlohmann_json_t.lidar_elevation_offset_deg);
   }
   if (nlohmann_json_j.contains("sector_reject_disagreement")) {
     nlohmann_json_j.at("sector_reject_disagreement").get_to(nlohmann_json_t.sector_reject_disagreement);

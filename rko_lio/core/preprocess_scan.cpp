@@ -1,6 +1,7 @@
 #include "preprocess_scan.hpp"
 #include "voxel_down_sample.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace rko_lio::core {
 
@@ -11,6 +12,26 @@ Vector3dVector downsample_keypoints(const Vector3dVector& points, const double v
   return voxel_down_sample(points, voxel_size);
 }
 } // namespace
+
+Vector3dVector correct_elevation_offset(const Vector3dVector& points, const double offset_rad) {
+  Vector3dVector corrected;
+  corrected.reserve(points.size());
+  const double cos_offset = std::cos(offset_rad);
+  const double sin_offset = std::sin(offset_rad);
+  for (const auto& point : points) {
+    const double horizontal = std::hypot(point.x(), point.y());
+    if (horizontal < 1e-9) {
+      corrected.emplace_back(point);
+      continue;
+    }
+    // (h, z) rotated by -offset: elevation drops by the offset, the range is kept.
+    const double new_horizontal = horizontal * cos_offset + point.z() * sin_offset;
+    const double new_z = point.z() * cos_offset - horizontal * sin_offset;
+    const double scale = new_horizontal / horizontal;
+    corrected.emplace_back(point.x() * scale, point.y() * scale, new_z);
+  }
+  return corrected;
+}
 
 Vector3dVector
 refine_keypoints(const PreprocessingResult& result, const LIO::Config& config, const double voxel_multiplier) {
