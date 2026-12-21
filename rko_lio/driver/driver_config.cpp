@@ -406,6 +406,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);
   config.lio.sector_reject_disagreement =
       params.declare<double>("sector_reject_disagreement", config.lio.sector_reject_disagreement);
+  config.lio.lidar_elevation_offset_deg =
+      params.declare<double>("lidar_elevation_offset_deg", config.lio.lidar_elevation_offset_deg);
   config.lio.sector_reject_hold_sec =
       params.declare<double>("sector_reject_hold_sec", config.lio.sector_reject_hold_sec);
   config.lio.sector_reject_window_sec =

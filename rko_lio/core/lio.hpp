@@ -166,6 +166,12 @@ public:
     /** Minimum lidar range (m). */
     double min_range = 1.0;
 
+    /** Elevation offset (degrees) subtracted from every point's elevation angle in the LiDAR
+     *  frame, before the extrinsic: corrects a spinning LiDAR whose beam angles read high,
+     *  which makes flat ground a shallow cone and the odometry climb steadily while driving
+     *  (KITTI's HDL-64 needs 0.22 deg; UrbanNav-HK's HDL-32E about 0.7 deg). 0 = off. */
+    double lidar_elevation_offset_deg = 0.0;
+
     /** ICP convergence threshold. */
     double convergence_criterion = 1e-5;
 
