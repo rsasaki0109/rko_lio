@@ -122,6 +122,8 @@ struct IcpDiagnostics {
   bool plane_computed = false;
   Eigen::Matrix6d plane_H = Eigen::Matrix6d::Zero();
   std::size_t plane_correspondences = 0;
+  /** Time since the previous scan [s]: State::velocity is the scan's motion over it. */
+  double interval_sec = 0.0;
   /** Sector consistency of the same correspondences (point_to_plane_diagnostics.hpp): how far one
    *  azimuth sector's translation correction disagrees with the rest [m], and that sector (-1 when
    *  no sector had enough points). */
