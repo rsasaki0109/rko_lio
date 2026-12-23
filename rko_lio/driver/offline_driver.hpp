@@ -75,6 +75,10 @@ std::array<double, 36> twist_covariance_from_state(const core::State& state,
                                                    const Sophus::SE3d& extrinsic_lidar2base,
                                                    double scale);
 
+// Start of the interval that State::velocity describes, the previous scan's time; nullopt when this
+// state's scan was not registered (first or dropped scan, reset).
+std::optional<core::Nsec> twist_interval_start(const core::State& state);
+
 // ---- offline driver ----
 
 struct OdometryOutput {

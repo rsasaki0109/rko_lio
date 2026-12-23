@@ -83,6 +83,12 @@ struct DriverConfig {
    *  that scale * H^-1 is the covariance of one scan's motion in m^2 and rad^2. Measured against a
    *  ground truth for a sensor and configuration; 0 leaves the twist covariance zero. */
   double twist_covariance_scale = 0.0;
+  /** ROS 2 node: publish each registered scan's twist, with twist_covariance_scale's covariance
+   *  (required), as geometry_msgs/TwistWithCovarianceStamped on this topic; empty = off. The twist is
+   *  the mean velocity since the previous scan, and it is stamped with that scan's time, the start of
+   *  the interval it describes: a filter that applies a velocity from its stamp onwards
+   *  (robot_localization) runs one scan late on the odometry message's twist. */
+  std::string interval_twist_topic = "";
 
   // Optional sensors (fork additions, default off).
   bool direct_visual_frontend = false;

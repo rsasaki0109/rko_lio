@@ -96,3 +96,14 @@ TEST(TwistCovariance, NoInformationIsALargeDiagonal) {
   state.icp_diagnostics->plane_correspondences = 0;
   EXPECT_TRUE(twist_covariance(state, {}, 1e-5).isApprox(fallback));
 }
+
+TEST(TwistIntervalStart, IsThePreviousScansTime) {
+  rko_lio::core::State state = state_with_hessian(Eigen::Vector6d::Ones());
+  // Epoch times: the interval must come back to the nanosecond.
+  const rko_lio::core::Nsec previous{1621218775722973600};
+  state.time = previous + rko_lio::core::Nsec{100123457};
+  state.icp_diagnostics->interval_sec = 0.100123457;
+  EXPECT_EQ(rko_lio::driver::twist_interval_start(state), previous);
+  state.icp_diagnostics.reset();
+  EXPECT_FALSE(rko_lio::driver::twist_interval_start(state).has_value());
+}

@@ -409,6 +409,10 @@ DriverConfig declare_driver_config(Parameters& params) {
   if (config.twist_covariance_scale > 0.0 && !config.lio.point_to_plane_diagnostics) {
     throw std::invalid_argument("twist_covariance_scale needs point_to_plane_diagnostics: true");
   }
+  config.interval_twist_topic = params.declare<std::string>("interval_twist_topic", config.interval_twist_topic);
+  if (!config.interval_twist_topic.empty() && !(config.twist_covariance_scale > 0.0)) {
+    throw std::invalid_argument("interval_twist_topic needs twist_covariance_scale > 0");
+  }
   config.lio.sector_consistency_max_correspondence_distance = params.declare<double>(
       "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);
   config.lio.sector_reject_disagreement =
