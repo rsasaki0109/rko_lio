@@ -46,6 +46,7 @@
 // ros
 #include <geometry_msgs/msg/accel_stamped.hpp>
 #include <geometry_msgs/msg/accel_with_covariance_stamped.hpp>
+#include <geometry_msgs/msg/twist_with_covariance_stamped.hpp>
 #include <geometry_msgs/msg/vector3_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/node.hpp>
@@ -209,6 +210,8 @@ public:
   // With point_to_plane_diagnostics: each registered scan's sector consistency on
   // rko_lio/sector_consistency (vector.x the disagreement [m], vector.y the sector, -1 for none).
   rclcpp::Publisher<geometry_msgs::msg::Vector3Stamped>::SharedPtr sector_consistency_publisher;
+  /** driver::DriverConfig::interval_twist_topic; null when off. */
+  rclcpp::Publisher<geometry_msgs::msg::TwistWithCovarianceStamped>::SharedPtr interval_twist_publisher;
 
   // map publish thread
   std::jthread map_publish_thead;
@@ -250,6 +253,7 @@ public:
                         const rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr& publisher) const;
   void publish_tf(const core::State& state) const;
   void publish_lidar_accel(const core::State& state) const;
+  void publish_interval_twist(const core::State& state) const;
   void publish_map_loop();
   void dump_results_to_disk(const std::filesystem::path& results_dir, const std::string& run_name) const;
 

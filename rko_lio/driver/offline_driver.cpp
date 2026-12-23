@@ -26,6 +26,7 @@
 #include "rko_lio/core/imu_acceleration_unit.hpp"
 #include "rko_lio/core/voxel_down_sample.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
@@ -110,6 +111,13 @@ std::array<double, 36> twist_covariance_from_state(const core::State& state,
   const Eigen::Matrix6d at_base = to_base * at_sensor * to_base.transpose() * (scale / (interval * interval));
   out = 0.5 * (at_base + at_base.transpose());
   return covariance;
+}
+
+std::optional<core::Nsec> twist_interval_start(const core::State& state) {
+  if (!state.icp_diagnostics.has_value() || !(state.icp_diagnostics->interval_sec > 0.0)) {
+    return std::nullopt;
+  }
+  return state.time - core::Nsec(std::llround(state.icp_diagnostics->interval_sec * 1e9));
 }
 
 std::tuple<core::Timestamps, core::Vector3dVector> process_lidar_frame(const PointCloudView& cloud,

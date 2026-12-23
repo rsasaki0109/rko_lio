@@ -600,6 +600,10 @@ BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& opti
   if (publish_deskewed_scan) {
     frame_publisher = node->create_publisher<sensor_msgs::msg::PointCloud2>(deskewed_scan_topic, publisher_qos);
   }
+  if (!config.interval_twist_topic.empty()) {
+    interval_twist_publisher = node->create_publisher<geometry_msgs::msg::TwistWithCovarianceStamped>(
+        config.interval_twist_topic, publisher_qos);
+  }
   if (config.lio.point_to_plane_diagnostics) {
     sector_consistency_publisher =
         node->create_publisher<geometry_msgs::msg::Vector3Stamped>("rko_lio/sector_consistency", publisher_qos);
@@ -763,6 +767,9 @@ void BaseNode::publish_lidar_outputs(const core::Vector3dVector& deskewed_frame)
   if (publish_lidar_acceleration) {
     publish_lidar_accel(lio->lidar_state);
   }
+  if (interval_twist_publisher) {
+    publish_interval_twist(lio->lidar_state);
+  }
   const auto& diagnostics = lio->lidar_state.icp_diagnostics;
   if (sector_consistency_publisher && diagnostics.has_value() && diagnostics->plane_computed) {
     geometry_msgs::msg::Vector3Stamped msg;
@@ -815,6 +822,20 @@ void BaseNode::publish_lidar_accel(const core::State& state) const {
   accel_msg.header.frame_id = base_frame;
   utils::eigen_vector3d_to_ros_xyz(state.linear_acceleration, accel_msg.accel.linear);
   lidar_accel_publisher->publish(accel_msg);
+}
+
+void BaseNode::publish_interval_twist(const core::State& state) const {
+  const std::optional<core::Nsec> start = driver::twist_interval_start(state);
+  if (!start) {
+    return; // no motion was registered
+  }
+  auto msg = geometry_msgs::msg::TwistWithCovarianceStamped();
+  msg.header.stamp = utils::to_ros_time(*start);
+  msg.header.frame_id = base_frame;
+  utils::eigen_vector3d_to_ros_xyz(state.velocity, msg.twist.twist.linear);
+  utils::eigen_vector3d_to_ros_xyz(state.angular_velocity, msg.twist.twist.angular);
+  msg.twist.covariance = driver::twist_covariance_from_state(state, extrinsic_lidar2base, twist_covariance_scale);
+  interval_twist_publisher->publish(msg);
 }
 
 void BaseNode::publish_map_loop() {
