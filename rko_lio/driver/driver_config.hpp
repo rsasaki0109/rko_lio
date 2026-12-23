@@ -78,6 +78,12 @@ struct DriverConfig {
   // Odometry.
   core::LIO::Config lio;
 
+  /** Fills the odometry's twist covariance, which is otherwise zero: the variance of the
+   *  point-to-plane residuals that the Hessian of point_to_plane_diagnostics (required) lacks, so
+   *  that scale * H^-1 is the covariance of one scan's motion in m^2 and rad^2. Measured against a
+   *  ground truth for a sensor and configuration; 0 leaves the twist covariance zero. */
+  double twist_covariance_scale = 0.0;
+
   // Optional sensors (fork additions, default off).
   bool direct_visual_frontend = false;
   bool direct_visual_require_previous_weak_direction = false;

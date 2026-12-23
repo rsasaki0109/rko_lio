@@ -84,6 +84,34 @@ std::array<double, 36> pose_covariance_from_state(const core::State& state) {
   return covariance;
 }
 
+std::array<double, 36> twist_covariance_from_state(const core::State& state,
+                                                   const Sophus::SE3d& extrinsic_lidar2base,
+                                                   const double scale) {
+  std::array<double, 36> covariance{}; // zero-initialized
+  if (!(scale > 0.0)) {
+    return covariance;
+  }
+  Eigen::Map<Eigen::Matrix<double, 6, 6, Eigen::RowMajor>> out(covariance.data());
+  if (!state.icp_diagnostics.has_value() || !state.icp_diagnostics->plane_computed ||
+      state.icp_diagnostics->plane_correspondences == 0 || !(state.icp_diagnostics->interval_sec > 0.0)) {
+    out.diagonal().setConstant(kNoDiagnosticsFallbackVariance);
+    return covariance;
+  }
+  const std::array<double, 36> pose_covariance = pose_covariance_from_state(state);
+  const Eigen::Map<const Eigen::Matrix<double, 6, 6, Eigen::RowMajor>> at_sensor(pose_covariance.data());
+  // From the twist about the sensor on world-aligned axes to the base origin on base axes: the base
+  // origin is at -t from the sensor (t the sensor in the base frame), so it moves by rho + t x phi.
+  const Eigen::Matrix3d world_to_base = state.pose.so3().inverse().matrix();
+  Eigen::Matrix6d to_base = Eigen::Matrix6d::Zero();
+  to_base.topLeftCorner<3, 3>() = world_to_base;
+  to_base.topRightCorner<3, 3>() = Sophus::SO3d::hat(extrinsic_lidar2base.translation()) * world_to_base;
+  to_base.bottomRightCorner<3, 3>() = world_to_base;
+  const double interval = state.icp_diagnostics->interval_sec;
+  const Eigen::Matrix6d at_base = to_base * at_sensor * to_base.transpose() * (scale / (interval * interval));
+  out = 0.5 * (at_base + at_base.transpose());
+  return covariance;
+}
+
 std::tuple<core::Timestamps, core::Vector3dVector> process_lidar_frame(const PointCloudView& cloud,
                                                                        const core::Nsec header_stamp,
                                                                        const bool deskew,
@@ -239,6 +267,8 @@ void OfflineDriver::process_ready_frames() {
       output.velocity = state.velocity;
       output.angular_velocity = state.angular_velocity;
       output.pose_covariance = pose_covariance_from_state(state);
+      output.twist_covariance =
+          twist_covariance_from_state(state, extrinsic_lidar2base_, config_.twist_covariance_scale);
       if (state.icp_diagnostics.has_value() && state.icp_diagnostics->plane_computed) {
         output.sector_disagreement = state.icp_diagnostics->plane_sector_disagreement;
       }

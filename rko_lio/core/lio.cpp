@@ -2942,6 +2942,7 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     lidar_state.icp_diagnostics = IcpDiagnostics{icp_H, icp_b, LocalizabilitySummary::from_hessian(icp_H),
                                                  persistent_direction, degeneracy_intervention_count};
     lidar_state.icp_diagnostics->plane_rejected_sectors = rejected_sectors_this_scan;
+    lidar_state.icp_diagnostics->interval_sec = dt;
     if (config.point_to_plane_diagnostics) {
       const PointToPlaneHessian plane =
           point_to_plane_hessian(preproc_result.keypoints, lidar_state.pose, map, config.max_correspondence_distance,

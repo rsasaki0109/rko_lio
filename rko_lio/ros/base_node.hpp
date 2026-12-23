@@ -127,6 +127,7 @@ public:
 
   bool invert_odom_tf = false;
   bool publish_lidar_acceleration = false;
+  double twist_covariance_scale = 0.0; // driver::DriverConfig::twist_covariance_scale
   bool publish_deskewed_scan = false;
   // Voxel size (m) of the published deskewed scan; 0 publishes every point. A recorded backend input of a long
   // 32-beam mission otherwise fills a small disk, and the backend thins the scans to its own leaf size anyway.

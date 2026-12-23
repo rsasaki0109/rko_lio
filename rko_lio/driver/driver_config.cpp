@@ -402,6 +402,13 @@ DriverConfig declare_driver_config(Parameters& params) {
       params.declare<bool>("localizability_weighting", config.lio.localizability_weighting);
   config.lio.point_to_plane_diagnostics =
       params.declare<bool>("point_to_plane_diagnostics", config.lio.point_to_plane_diagnostics);
+  config.twist_covariance_scale = params.declare<double>("twist_covariance_scale", config.twist_covariance_scale);
+  if (!(config.twist_covariance_scale >= 0.0) || !std::isfinite(config.twist_covariance_scale)) {
+    throw std::invalid_argument("twist_covariance_scale must be finite and >= 0");
+  }
+  if (config.twist_covariance_scale > 0.0 && !config.lio.point_to_plane_diagnostics) {
+    throw std::invalid_argument("twist_covariance_scale needs point_to_plane_diagnostics: true");
+  }
   config.lio.sector_consistency_max_correspondence_distance = params.declare<double>(
       "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);
   config.lio.sector_reject_disagreement =

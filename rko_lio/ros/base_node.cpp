@@ -576,6 +576,7 @@ BaseNode::BaseNode(const std::string& node_name, const rclcpp::NodeOptions& opti
   radar_sigma_lateral_mps = config.radar_sigma_lateral_mps;
   radar_sigma_vertical_mps = config.radar_sigma_vertical_mps;
   timestamp_proc_config = config.timestamp_proc_config;
+  twist_covariance_scale = config.twist_covariance_scale;
   dump_results = config.dump_results;
   results_dir = config.results_dir;
   run_name = config.run_name;
@@ -783,11 +784,13 @@ void BaseNode::publish_odometry(const core::State& state,
   odom_msg.child_frame_id = base_frame;
   odom_msg.pose.pose = utils::sophus_to_pose(state.pose);
   // [v0.8 Phase 1, diagnostic-only] anisotropic covariance from the final ICP Hessian; see
-  // pose_covariance_from_state's doc comment above. Only this field is new -- pose.pose and
-  // twist.twist are set exactly as before.
+  // pose_covariance_from_state's doc comment above. It has no metric scale;
+  // the twist covariance below does, once twist_covariance_scale is set.
   odom_msg.pose.covariance = driver::pose_covariance_from_state(state);
   utils::eigen_vector3d_to_ros_xyz(state.velocity, odom_msg.twist.twist.linear);
   utils::eigen_vector3d_to_ros_xyz(state.angular_velocity, odom_msg.twist.twist.angular);
+  odom_msg.twist.covariance =
+      driver::twist_covariance_from_state(state, extrinsic_lidar2base, twist_covariance_scale);
   publisher->publish(odom_msg);
 }
 
