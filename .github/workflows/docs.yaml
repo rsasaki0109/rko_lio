@@ -6,6 +6,8 @@ on:
   workflow_dispatch:
 jobs:
   build-and-deploy:
+    # Upstream only: a fork has no GitHub Pages site to deploy to, and the push to gh-pages fails.
+    if: github.repository == 'PRBonn/rko_lio'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repo
