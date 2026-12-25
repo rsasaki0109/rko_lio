@@ -30,11 +30,10 @@
 #include <sophus/so3.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstddef>
 #include <deque>
-#include <utility>
+#include <vector>
 
 namespace rko_lio::core {
 
@@ -152,15 +151,15 @@ public:
     if (m < std::max<std::size_t>(1, _config.min_intervals)) {
       return false;
     }
-    // Unknowns: velocities of states 1..m (state 0 is held), accelerometer bias, gyro bias.
-    const int n = static_cast<int>(3 * m + 6);
-    const int ba = static_cast<int>(3 * m);
-    const int bg = ba + 3;
+    // Unknowns: velocities of states 1..m (state 0 is held), accelerometer bias, gyro bias. An
+    // interval ties a velocity to the next one and to the biases only, so the normal equations
+    // are block tridiagonal with a border for the biases, solved in time linear in m.
     const Eigen::Vector3d accelerometer_prior = _accelerometer_bias;
     const Eigen::Vector3d gyroscope_prior = _gyroscope_bias;
     for (int iteration = 0; iteration < std::max(1, _config.iterations); ++iteration) {
-      Eigen::MatrixXd H = Eigen::MatrixXd::Zero(n, n);
-      Eigen::VectorXd b = Eigen::VectorXd::Zero(n);
+      _rows.assign(m, VelocityRow{});
+      Matrix6d H_bias = Matrix6d::Zero();
+      Vector6d b_bias = Vector6d::Zero();
       for (std::size_t k = 0; k < m; ++k) {
         const ImuPreintegration& pre = _intervals[k];
         const State& si = _states[k];
@@ -197,36 +196,70 @@ public:
         J_vj = w.asDiagonal() * J_vj;
         J_ba = w.asDiagonal() * J_ba;
         J_bg = w.asDiagonal() * J_bg;
-        // Scatter into the normal equations. Column offsets; -1 for the held state 0.
-        const int ci = k == 0 ? -1 : static_cast<int>(3 * (k - 1));
-        const int cj = static_cast<int>(3 * k);
-        const std::array<std::pair<int, const Eigen::Matrix<double, 9, 3>*>, 4> blocks = {
-            {{ci, &J_vi}, {cj, &J_vj}, {ba, &J_ba}, {bg, &J_bg}}};
-        for (const auto& [col_a, J_a] : blocks) {
-          if (col_a < 0) continue;
-          b.segment<3>(col_a) += J_a->transpose() * r;
-          for (const auto& [col_b, J_b] : blocks) {
-            if (col_b < 0) continue;
-            H.block<3, 3>(col_a, col_b) += J_a->transpose() * *J_b;
-          }
+        Eigen::Matrix<double, 9, 6> J_bias;
+        J_bias << J_ba, J_bg;
+        VelocityRow& row_j = _rows[k];
+        row_j.H.noalias() += J_vj.transpose() * J_vj;
+        row_j.H_bias.noalias() += J_vj.transpose() * J_bias;
+        row_j.b.noalias() += J_vj.transpose() * r;
+        if (k > 0) {
+          VelocityRow& row_i = _rows[k - 1];
+          row_i.H.noalias() += J_vi.transpose() * J_vi;
+          row_i.H_next.noalias() += J_vi.transpose() * J_vj;
+          row_i.H_bias.noalias() += J_vi.transpose() * J_bias;
+          row_i.b.noalias() += J_vi.transpose() * r;
         }
+        H_bias.noalias() += J_bias.transpose() * J_bias;
+        b_bias.noalias() += J_bias.transpose() * r;
       }
       // Bias priors.
       const double wa = _config.accelerometer_bias_prior_weight;
       const double wg = _config.gyroscope_bias_prior_weight;
-      H.block<3, 3>(ba, ba) += wa * wa * Eigen::Matrix3d::Identity();
-      b.segment<3>(ba) += wa * wa * (_accelerometer_bias - accelerometer_prior);
-      H.block<3, 3>(bg, bg) += wg * wg * Eigen::Matrix3d::Identity();
-      b.segment<3>(bg) += wg * wg * (_gyroscope_bias - gyroscope_prior);
-      const Eigen::VectorXd dx = H.ldlt().solve(-b);
-      if (!dx.allFinite()) {
+      H_bias.diagonal().head<3>().array() += wa * wa;
+      b_bias.head<3>() += wa * wa * (_accelerometer_bias - accelerometer_prior);
+      H_bias.diagonal().tail<3>().array() += wg * wg;
+      b_bias.tail<3>() += wg * wg * (_gyroscope_bias - gyroscope_prior);
+      // Eliminate the velocities from the oldest on, then substitute back from the biases.
+      for (std::size_t k = 0; k < m; ++k) {
+        VelocityRow& row = _rows[k];
+        const Eigen::LLT<Eigen::Matrix3d> llt(row.H);
+        if (llt.info() != Eigen::Success) {
+          return false;
+        }
+        const Eigen::Matrix<double, 3, 6> bias_part = llt.solve(row.H_bias);
+        const Eigen::Vector3d b_part = llt.solve(row.b);
+        if (k + 1 < m) {
+          VelocityRow& next = _rows[k + 1];
+          const Eigen::Matrix3d next_part = llt.solve(row.H_next);
+          next.H.noalias() -= row.H_next.transpose() * next_part;
+          next.H_bias.noalias() -= row.H_next.transpose() * bias_part;
+          next.b.noalias() -= row.H_next.transpose() * b_part;
+          row.H_next = next_part;
+        }
+        H_bias.noalias() -= row.H_bias.transpose() * bias_part;
+        b_bias.noalias() -= row.H_bias.transpose() * b_part;
+        row.H_bias = bias_part;
+        row.b = b_part;
+      }
+      const Vector6d dx_bias = H_bias.ldlt().solve(-b_bias);
+      for (std::size_t k = m; k-- > 0;) {
+        VelocityRow& row = _rows[k];
+        row.b = -row.b - row.H_bias * dx_bias;
+        if (k + 1 < m) {
+          row.b -= row.H_next * _rows[k + 1].b;
+        }
+        if (!row.b.allFinite()) {
+          return false;
+        }
+      }
+      if (!dx_bias.allFinite()) {
         return false;
       }
       for (std::size_t k = 1; k <= m; ++k) {
-        _states[k].velocity += dx.segment<3>(static_cast<int>(3 * (k - 1)));
+        _states[k].velocity += _rows[k - 1].b;
       }
-      _accelerometer_bias += dx.segment<3>(ba);
-      _gyroscope_bias += dx.segment<3>(bg);
+      _accelerometer_bias += dx_bias.head<3>();
+      _gyroscope_bias += dx_bias.tail<3>();
       clamp(_accelerometer_bias, _config.max_accelerometer_bias);
       clamp(_gyroscope_bias, _config.max_gyroscope_bias);
     }
@@ -241,6 +274,17 @@ public:
   std::size_t solves() const { return _solves; }
 
 private:
+  using Matrix6d = Eigen::Matrix<double, 6, 6>;
+  using Vector6d = Eigen::Matrix<double, 6, 1>;
+
+  /** One velocity's rows of the normal equations (after the elimination: of the solution). */
+  struct VelocityRow {
+    Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
+    Eigen::Matrix3d H_next = Eigen::Matrix3d::Zero();
+    Eigen::Matrix<double, 3, 6> H_bias = Eigen::Matrix<double, 3, 6>::Zero();
+    Eigen::Vector3d b = Eigen::Vector3d::Zero();
+  };
+
   static void clamp(Eigen::Vector3d& bias, const double limit) {
     if (limit > 0.0 && bias.norm() > limit) {
       bias *= limit / bias.norm();
@@ -250,6 +294,7 @@ private:
   Config _config;
   std::deque<State> _states;
   std::deque<ImuPreintegration> _intervals;
+  std::vector<VelocityRow> _rows;  // work space of solve()
   Eigen::Vector3d _accelerometer_bias = Eigen::Vector3d::Zero();
   Eigen::Vector3d _gyroscope_bias = Eigen::Vector3d::Zero();
   std::size_t _solves = 0;
