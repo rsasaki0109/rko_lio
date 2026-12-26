@@ -1105,6 +1105,14 @@ public:
    *  the filtered position, one entry per entry of poses_with_timestamps); empty otherwise. */
   std::vector<std::pair<Nsec, Sophus::SE3d>> output_poses_with_timestamps;
 
+  /** How many of the oldest poses the odometry no longer needs: a caller that has stored them itself
+   *  can drop them with forget_poses(), so that they do not add up over hours. The latest pose always
+   *  stays; none can go with enable_kidnap_relocalization (it searches all of them) or visual fusion. */
+  std::size_t forgettable_poses() const;
+  /** Drop the oldest `count` poses, at most forgettable_poses(), from both trajectories. The
+   *  odometry goes on exactly as with them. */
+  void forget_poses(std::size_t count);
+
   /** Base-frame state propagated from IMU measurements. Runs ahead of `lidar_state` between scans; reset to the
    *  optimized lidar pose after each successful registration. Used for gravity compensation and for publishing
    *  IMU-rate odometry from the ROS wrapper.
@@ -1470,6 +1478,8 @@ private:
   /** Append the pose just recorded in poses_with_timestamps to output_poses_with_timestamps:
    *  filtered after a registration, otherwise the filter starts again at it. */
   void record_output_pose(bool registered);
+  /** The first position of the run once forget_poses() has dropped its pose. */
+  std::optional<Eigen::Vector3d> _first_position;
   /** Collect the interval ending at current_lidar_time for moving_start_gravity_window_sec and,
    *  once the registered poses cover the window, re-estimate _gravity_world. */
   void update_moving_start_gravity(const Nsec& current_lidar_time, const Sophus::SO3d& current_rotation);

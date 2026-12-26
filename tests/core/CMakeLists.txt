@@ -37,6 +37,7 @@ compat_target_sources(
           test_bump_rotation_gate.cpp
           test_inertial_window.cpp
           test_gait_speed.cpp
+          test_pose_history.cpp
           test_weakest_translation_share.cpp
   PUBLIC
   FILE_SET
@@ -44,7 +45,7 @@ compat_target_sources(
   FILES eigen_approx.hpp synthetic_clouds.hpp
   BASE_DIRS .)
 
-target_link_libraries(rko_lio_core_tests PRIVATE rko_lio::core
+target_link_libraries(rko_lio_core_tests PRIVATE rko_lio::core rko_lio::driver
                                                  Catch2::Catch2WithMain)
 
 target_compile_features(rko_lio_core_tests PRIVATE cxx_std_20)

@@ -34,6 +34,7 @@
 #include "rko_lio/driver/driver_config.hpp"
 #include "rko_lio/driver/point_cloud.hpp"
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -41,6 +42,7 @@
 #include <queue>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace rko_lio::driver {
@@ -120,12 +122,24 @@ public:
   // The trajectory file of dump_results: one TUM line per registered scan, 6 decimals.
   void write_tum(const std::string& path) const;
 
+  // Write that trajectory to `path` while the log runs, `block` poses at a time, and drop the written
+  // poses from memory: for runs of hours. Call it before the first frame, and write_tum() at the end,
+  // which completes the file (or, for another path, starts from a copy of it) and gives the same bytes
+  // as without. Poses that cannot be written stay in memory and are tried again a block later. The
+  // file must stay as it is until then. With options that need every pose (LIO::forgettable_poses())
+  // nothing is written early.
+  void stream_tum(const std::string& path, std::size_t block = 1024);
+
 private:
   struct LidarFrame {
     core::Timestamps timestamps;
     core::Vector3dVector scan;
     std::vector<float> intensities;
   };
+
+  // The trajectory to write: the filtered one when there is one.
+  const std::vector<std::pair<core::Nsec, Sophus::SE3d>>& trajectory() const;
+  void stream_poses();
 
   bool can_process() const;
   void process_ready_frames();
@@ -143,6 +157,11 @@ private:
   bool warned_intensity_missing_ = false;
   std::queue<core::ImuControl> imu_buffer_;
   std::queue<LidarFrame> lidar_buffer_;
+  std::string stream_path_; // empty: every pose stays in memory
+  std::size_t stream_block_ = 0;
+  std::size_t stream_next_ = 0;       // poses in memory at which the next block is written
+  std::uintmax_t streamed_bytes_ = 0; // what of the file is complete; its poses are no longer in memory
+  bool warned_stream_ = false;
 };
 
 } // namespace rko_lio::driver
