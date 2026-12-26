@@ -20,8 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-
-// twist_covariance_scale: the metric covariance of nav_msgs/Odometry's twist.
+// TwistCovarianceConfig: the metric covariance of nav_msgs/Odometry's twist.
 
 #include "rko_lio/driver/offline_driver.hpp"
 #include <Eigen/Geometry>
@@ -31,7 +30,18 @@ namespace {
 using RowMajor6d = Eigen::Matrix<double, 6, 6, Eigen::RowMajor>;
 
 RowMajor6d twist_covariance(const rko_lio::core::State& state, const Sophus::SE3d& lidar2base, const double scale) {
-  const std::array<double, 36> flat = rko_lio::driver::twist_covariance_from_state(state, lidar2base, scale);
+  rko_lio::driver::TwistCovarianceConfig config;
+  config.from_hessian = true;
+  config.scale = scale;
+  const std::array<double, 36> flat = rko_lio::driver::twist_covariance_from_state(state, lidar2base, config);
+  return Eigen::Map<const RowMajor6d>(flat.data());
+}
+
+RowMajor6d fixed_covariance(const rko_lio::core::State& state, const double linear, const double angular) {
+  rko_lio::driver::TwistCovarianceConfig config;
+  config.stddev_linear = linear;
+  config.stddev_angular = angular;
+  const std::array<double, 36> flat = rko_lio::driver::twist_covariance_from_state(state, {}, config);
   return Eigen::Map<const RowMajor6d>(flat.data());
 }
 
@@ -95,6 +105,26 @@ TEST(TwistCovariance, NoInformationIsALargeDiagonal) {
   rko_lio::core::State state = state_with_hessian(Eigen::Vector6d::Ones());
   state.icp_diagnostics->plane_correspondences = 0;
   EXPECT_TRUE(twist_covariance(state, {}, 1e-5).isApprox(fallback));
+}
+
+TEST(TwistCovariance, FixedWithoutTheHessian) {
+  rko_lio::core::State state;
+  state.icp_diagnostics = rko_lio::core::IcpDiagnostics{}; // registered, no point-to-plane Hessian
+  Eigen::Vector6d expected;
+  expected << 0.25, 0.25, 0.25, 0.01, 0.01, 0.01;
+  EXPECT_TRUE(fixed_covariance(state, 0.5, 0.1).isApprox(Eigen::Matrix6d(expected.asDiagonal())));
+  EXPECT_TRUE(fixed_covariance(state, 0.0, 0.0).isZero(0.0));
+  // A scan that was not registered says nothing about the motion.
+  EXPECT_TRUE(fixed_covariance({}, 0.5, 0.1).isApprox(1e6 * Eigen::Matrix6d::Identity()));
+}
+
+TEST(TwistCovariance, NeverZeroByDefault) {
+  rko_lio::driver::TwistCovarianceConfig config;
+  EXPECT_FALSE(config.is_zero());
+  config.from_hessian = true;
+  EXPECT_FALSE(config.is_zero());
+  config.scale = 0.0;
+  EXPECT_TRUE(config.is_zero());
 }
 
 TEST(TwistIntervalStart, IsThePreviousScansTime) {
