@@ -46,6 +46,24 @@ struct Extrinsic {
   const Sophus::SE3d& operator*() const { return pose; }
 };
 
+/** Covariance of the odometry's twist: the mean velocity since the previous scan, in the base frame. */
+struct TwistCovarianceConfig {
+  /** Take it from each scan's point-to-plane Hessian H (point_to_plane_diagnostics). */
+  bool from_hessian = false;
+  /** twist_covariance_scale, with from_hessian: the variance of the point-to-plane residuals that H
+   *  lacks, so that scale * H^-1 is the covariance of one scan's motion in m^2 and rad^2. It depends
+   *  on the sensor and the configuration: four recordings gave 2e-5 to 1.2e-4 over 10 s. 0 reports
+   *  a zero covariance. */
+  double scale = 1e-4;
+  /** twist_stddev_linear (m/s) and twist_stddev_angular (rad/s), without from_hessian: one value for
+   *  every scan and axis, a rough one from a car with a 10 Hz spinning LiDAR. Both 0 report a zero
+   *  covariance. */
+  double stddev_linear = 0.2;
+  double stddev_angular = 0.01;
+
+  bool is_zero() const { return from_hessian ? !(scale > 0.0) : !(stddev_linear > 0.0 || stddev_angular > 0.0); }
+};
+
 struct DriverConfig {
   // Sensors and frames.
   std::string imu_topic;
@@ -78,15 +96,12 @@ struct DriverConfig {
   // Odometry.
   core::LIO::Config lio;
 
-  /** Fills the odometry's twist covariance, which is otherwise zero: the variance of the
-   *  point-to-plane residuals that the Hessian of point_to_plane_diagnostics (required) lacks, so
-   *  that scale * H^-1 is the covariance of one scan's motion in m^2 and rad^2. Measured against a
-   *  ground truth for a sensor and configuration; 0 leaves the twist covariance zero. */
-  double twist_covariance_scale = 0.0;
-  /** ROS 2 node: publish each registered scan's twist, with twist_covariance_scale's covariance
-   *  (required), as geometry_msgs/TwistWithCovarianceStamped on this topic; empty = off. The twist is
-   *  the mean velocity since the previous scan, and it is stamped with that scan's time, the start of
-   *  the interval it describes: a filter that applies a velocity from its stamp onwards
+  /** The odometry's twist covariance; see TwistCovarianceConfig. */
+  TwistCovarianceConfig twist_covariance;
+  /** ROS 2 node: publish each registered scan's twist with its covariance (which must not be zero) as
+   *  geometry_msgs/TwistWithCovarianceStamped on this topic; empty = off. The twist is the mean
+   *  velocity since the previous scan, and it is stamped with that scan's time, the start of the
+   *  interval it describes: a filter that applies a velocity from its stamp onwards
    *  (robot_localization) runs one scan late on the odometry message's twist. */
   std::string interval_twist_topic = "";
 

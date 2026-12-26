@@ -87,12 +87,17 @@ std::array<double, 36> pose_covariance_from_state(const core::State& state) {
 
 std::array<double, 36> twist_covariance_from_state(const core::State& state,
                                                    const Sophus::SE3d& extrinsic_lidar2base,
-                                                   const double scale) {
+                                                   const TwistCovarianceConfig& config) {
   std::array<double, 36> covariance{}; // zero-initialized
-  if (!(scale > 0.0)) {
+  if (config.is_zero()) {
     return covariance;
   }
   Eigen::Map<Eigen::Matrix<double, 6, 6, Eigen::RowMajor>> out(covariance.data());
+  if (!config.from_hessian && state.icp_diagnostics.has_value()) {
+    out.diagonal().head<3>().setConstant(config.stddev_linear * config.stddev_linear);
+    out.diagonal().tail<3>().setConstant(config.stddev_angular * config.stddev_angular);
+    return covariance;
+  }
   if (!state.icp_diagnostics.has_value() || !state.icp_diagnostics->plane_computed ||
       state.icp_diagnostics->plane_correspondences == 0 || !(state.icp_diagnostics->interval_sec > 0.0)) {
     out.diagonal().setConstant(kNoDiagnosticsFallbackVariance);
@@ -108,7 +113,7 @@ std::array<double, 36> twist_covariance_from_state(const core::State& state,
   to_base.topRightCorner<3, 3>() = Sophus::SO3d::hat(extrinsic_lidar2base.translation()) * world_to_base;
   to_base.bottomRightCorner<3, 3>() = world_to_base;
   const double interval = state.icp_diagnostics->interval_sec;
-  const Eigen::Matrix6d at_base = to_base * at_sensor * to_base.transpose() * (scale / (interval * interval));
+  const Eigen::Matrix6d at_base = to_base * at_sensor * to_base.transpose() * (config.scale / (interval * interval));
   out = 0.5 * (at_base + at_base.transpose());
   return covariance;
 }
@@ -275,8 +280,7 @@ void OfflineDriver::process_ready_frames() {
       output.velocity = state.velocity;
       output.angular_velocity = state.angular_velocity;
       output.pose_covariance = pose_covariance_from_state(state);
-      output.twist_covariance =
-          twist_covariance_from_state(state, extrinsic_lidar2base_, config_.twist_covariance_scale);
+      output.twist_covariance = twist_covariance_from_state(state, extrinsic_lidar2base_, config_.twist_covariance);
       if (state.icp_diagnostics.has_value() && state.icp_diagnostics->plane_computed) {
         output.sector_disagreement = state.icp_diagnostics->plane_sector_disagreement;
       }

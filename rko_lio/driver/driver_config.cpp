@@ -402,16 +402,24 @@ DriverConfig declare_driver_config(Parameters& params) {
       params.declare<bool>("localizability_weighting", config.lio.localizability_weighting);
   config.lio.point_to_plane_diagnostics =
       params.declare<bool>("point_to_plane_diagnostics", config.lio.point_to_plane_diagnostics);
-  config.twist_covariance_scale = params.declare<double>("twist_covariance_scale", config.twist_covariance_scale);
-  if (!(config.twist_covariance_scale >= 0.0) || !std::isfinite(config.twist_covariance_scale)) {
-    throw std::invalid_argument("twist_covariance_scale must be finite and >= 0");
-  }
-  if (config.twist_covariance_scale > 0.0 && !config.lio.point_to_plane_diagnostics) {
-    throw std::invalid_argument("twist_covariance_scale needs point_to_plane_diagnostics: true");
+  config.twist_covariance.from_hessian = config.lio.point_to_plane_diagnostics;
+  config.twist_covariance.scale = params.declare<double>("twist_covariance_scale", config.twist_covariance.scale);
+  config.twist_covariance.stddev_linear =
+      params.declare<double>("twist_stddev_linear", config.twist_covariance.stddev_linear);
+  config.twist_covariance.stddev_angular =
+      params.declare<double>("twist_stddev_angular", config.twist_covariance.stddev_angular);
+  for (const double value :
+       {config.twist_covariance.scale, config.twist_covariance.stddev_linear, config.twist_covariance.stddev_angular}) {
+    if (!(value >= 0.0) || !std::isfinite(value)) {
+      throw std::invalid_argument(
+          "twist_covariance_scale, twist_stddev_linear and twist_stddev_angular must be finite and >= 0");
+    }
   }
   config.interval_twist_topic = params.declare<std::string>("interval_twist_topic", config.interval_twist_topic);
-  if (!config.interval_twist_topic.empty() && !(config.twist_covariance_scale > 0.0)) {
-    throw std::invalid_argument("interval_twist_topic needs twist_covariance_scale > 0");
+  if (!config.interval_twist_topic.empty() && config.twist_covariance.is_zero()) {
+    throw std::invalid_argument("interval_twist_topic needs a twist covariance that is not zero: "
+                                "twist_covariance_scale > 0 with point_to_plane_diagnostics, "
+                                "twist_stddev_linear or twist_stddev_angular > 0 without");
   }
   config.lio.sector_consistency_max_correspondence_distance = params.declare<double>(
       "sector_consistency_max_correspondence_distance", config.lio.sector_consistency_max_correspondence_distance);

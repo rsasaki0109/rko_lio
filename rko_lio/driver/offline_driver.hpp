@@ -67,13 +67,13 @@ std::vector<float> lidar_frame_intensities(const PointCloudView& cloud,
 std::array<double, 36> pose_covariance_from_state(const core::State& state);
 
 // nav_msgs/Odometry twist covariance ([v x, v y, v z, w x, w y, w z] in the base frame, row-major):
-// `scale` times the point-to-plane pose covariance of the scan's motion, divided by the squared scan
-// interval and taken at the base origin. `scale` is the measurement noise variance the Hessian lacks
-// (twist_covariance_scale). All zero for scale 0, a large diagonal when the scan had no plane
-// correspondences.
+// config.scale times the point-to-plane pose covariance of the scan's motion, divided by the squared
+// scan interval and taken at the base origin; without config.from_hessian the fixed standard
+// deviations. All zero when the config says so, a large diagonal when the scan was not registered or
+// had no plane correspondences.
 std::array<double, 36> twist_covariance_from_state(const core::State& state,
                                                    const Sophus::SE3d& extrinsic_lidar2base,
-                                                   double scale);
+                                                   const TwistCovarianceConfig& config);
 
 // Start of the interval that State::velocity describes, the previous scan's time; nullopt when this
 // state's scan was not registered (first or dropped scan, reset).
@@ -87,7 +87,7 @@ struct OdometryOutput {
   Eigen::Vector3d velocity = Eigen::Vector3d::Zero();
   Eigen::Vector3d angular_velocity = Eigen::Vector3d::Zero();
   std::array<double, 36> pose_covariance{};
-  std::array<double, 36> twist_covariance{}; // zero unless twist_covariance_scale is set
+  std::array<double, 36> twist_covariance{}; // see TwistCovarianceConfig
   // With point_to_plane_diagnostics: how far one azimuth sector's translation correction disagrees
   // with the rest of the scan's [m] (a moving object that fills part of the scan); NaN without.
   double sector_disagreement = std::numeric_limits<double>::quiet_NaN();
