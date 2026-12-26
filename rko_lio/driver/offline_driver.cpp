@@ -28,10 +28,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace rko_lio::driver {
@@ -300,22 +302,101 @@ void OfflineDriver::process_ready_frames() {
       // recoverable, as in the ROS 2 node.
       warn_(std::string("Encountered error, dropping frame. Error: ") + ex.what());
     }
+    stream_poses();
   }
 }
 
-void OfflineDriver::write_tum(const std::string& path) const {
-  std::ofstream file(path);
-  if (!file.is_open()) {
-    throw std::runtime_error("cannot write " + path);
-  }
-  const auto& poses =
-      lio_->output_poses_with_timestamps.empty() ? lio_->poses_with_timestamps : lio_->output_poses_with_timestamps;
-  for (const auto& [timestamp, pose] : poses) {
+namespace {
+using Trajectory = std::vector<std::pair<core::Nsec, Sophus::SE3d>>;
+
+// The first `count` poses as TUM lines at the end of the file.
+bool append_tum(const std::string& path, const Trajectory& poses, const std::size_t count) {
+  std::ofstream file(path, std::ios::app);
+  for (std::size_t i = 0; i < count && file; ++i) {
+    const auto& [timestamp, pose] = poses[i];
     const Eigen::Vector3d& translation = pose.translation();
     const Eigen::Quaterniond& quaternion = pose.so3().unit_quaternion();
     file << std::fixed << std::setprecision(6) << core::to_seconds(timestamp) << " " << translation.x() << " "
          << translation.y() << " " << translation.z() << " " << quaternion.x() << " " << quaternion.y() << " "
          << quaternion.z() << " " << quaternion.w() << "\n";
+  }
+  file.close(); // a full disk can show up only here
+  return !file.fail();
+}
+
+// Leave only the first `bytes` of the file, whatever a failed or an earlier write put after them.
+bool cut_file(const std::string& path, const std::uintmax_t bytes) {
+  std::error_code error;
+  if (bytes == 0) {
+    return std::ofstream(path, std::ios::trunc).is_open();
+  }
+  const std::uintmax_t size = std::filesystem::file_size(path, error);
+  if (error || size < bytes) {
+    return false;
+  }
+  if (size > bytes) {
+    std::filesystem::resize_file(path, bytes, error);
+  }
+  return !error;
+}
+} // namespace
+
+const Trajectory& OfflineDriver::trajectory() const {
+  return lio_->output_poses_with_timestamps.empty() ? lio_->poses_with_timestamps : lio_->output_poses_with_timestamps;
+}
+
+void OfflineDriver::stream_tum(const std::string& path, const std::size_t block) {
+  if (path.empty() || block < 1) {
+    throw std::invalid_argument("stream_tum needs a path and a positive block");
+  }
+  if (!lio_->poses_with_timestamps.empty() || streamed_bytes_ > 0) {
+    throw std::logic_error("stream_tum must be called before the first frame");
+  }
+  stream_path_ = path;
+  stream_block_ = block;
+  stream_next_ = block;
+}
+
+void OfflineDriver::stream_poses() {
+  if (stream_path_.empty() || lio_->poses_with_timestamps.size() < stream_next_) {
+    return;
+  }
+  const std::size_t count = lio_->forgettable_poses();
+  std::error_code error;
+  if (count > 0 && cut_file(stream_path_, streamed_bytes_) && append_tum(stream_path_, trajectory(), count)) {
+    const std::uintmax_t size = std::filesystem::file_size(stream_path_, error);
+    if (!error) {
+      streamed_bytes_ = size;
+      lio_->forget_poses(count);
+    }
+  } else if (count > 0 && !warned_stream_) {
+    warned_stream_ = true;
+    warn_("cannot write poses to " + stream_path_ + "; they stay in memory");
+  }
+  stream_next_ = lio_->poses_with_timestamps.size() + stream_block_;
+}
+
+void OfflineDriver::write_tum(const std::string& path) const {
+  std::error_code error;
+  bool complete = true;
+  std::uintmax_t kept = 0; // the bytes of `path` that are already right
+  if (streamed_bytes_ > 0) {
+    kept = streamed_bytes_;
+    if (!std::filesystem::equivalent(path, stream_path_, error)) {
+      std::filesystem::copy_file(stream_path_, path, std::filesystem::copy_options::overwrite_existing, error);
+      complete = !error;
+    }
+    complete = complete && cut_file(path, kept);
+  }
+  if (!complete) {
+    warn_("the earlier poses of " + path + " are missing: " + stream_path_ + " could not be read or was changed");
+    kept = 0;
+  }
+  if (kept == 0 && !cut_file(path, 0)) {
+    throw std::runtime_error("cannot write " + path);
+  }
+  if (!append_tum(path, trajectory(), trajectory().size())) {
+    warn_("the trajectory in " + path + " is not complete");
   }
 }
 

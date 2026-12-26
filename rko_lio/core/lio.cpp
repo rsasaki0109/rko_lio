@@ -864,6 +864,34 @@ void LIO::record_output_pose(const bool registered) {
   }
 }
 
+std::size_t LIO::forgettable_poses() const {
+  // A moving start interpolates the positions since the start until its gravity is estimated.
+  if (poses_with_timestamps.empty() || config.enable_kidnap_relocalization || config.visual_fusion.enabled ||
+      _moving_start_time.has_value()) {
+    return 0;
+  }
+  // velocity_window_sec looks back to the first pose at least that old, seen from a later scan.
+  std::size_t oldest_needed = poses_with_timestamps.size() - 1;
+  const Nsec latest = poses_with_timestamps.back().first;
+  while (oldest_needed > 0 &&
+         to_seconds(latest - poses_with_timestamps[oldest_needed].first) < config.velocity_window_sec) {
+    --oldest_needed;
+  }
+  return oldest_needed;
+}
+
+void LIO::forget_poses(const std::size_t count) {
+  const auto n = static_cast<std::ptrdiff_t>(std::min(count, forgettable_poses()));
+  if (n == 0) return;
+  if (!_first_position) {
+    _first_position = poses_with_timestamps.front().second.translation();
+  }
+  poses_with_timestamps.erase(poses_with_timestamps.begin(), poses_with_timestamps.begin() + n);
+  if (!output_poses_with_timestamps.empty()) { // one entry per pose
+    output_poses_with_timestamps.erase(output_poses_with_timestamps.begin(), output_poses_with_timestamps.begin() + n);
+  }
+}
+
 void LIO::update_moving_start_gravity(const Nsec& current_lidar_time, const Sophus::SO3d& current_rotation) {
   // The registration settles over the first scans after a moving start (its velocity starts at zero).
   constexpr double settle_sec = 1.0;
@@ -1694,7 +1722,9 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
         double point_to_point_weight = config.bump_image_point_to_point_weight;
         if (config.bump_image_point_to_point_start_distance > 0.0 && !_bump_point_to_point_started) {
           if (!poses_with_timestamps.empty() &&
-              (lidar_state.pose.translation() - poses_with_timestamps.front().second.translation()).norm() >=
+              (lidar_state.pose.translation() -
+               _first_position.value_or(poses_with_timestamps.front().second.translation()))
+                      .norm() >=
                   config.bump_image_point_to_point_start_distance) {
             _bump_point_to_point_started = true;
           } else {
