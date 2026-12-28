@@ -162,7 +162,7 @@ std::vector<float> lidar_frame_intensities(const PointCloudView& cloud,
     field_missing = values.empty();
     return values;
   }
-  if (!(config.intensity_constraint || config.intensity_disagreement_gate)) {
+  if (!(config.intensity_constraint || config.intensity_disagreement_gate || config.wall_speed_correction)) {
     return {};
   }
   std::vector<float> intensities = point_cloud_to_intensity(cloud);
@@ -233,7 +233,7 @@ void OfflineDriver::add_lidar(const PointCloudView& cloud, const core::Nsec head
       warn_(config_.lio.photometric
                 ? "photometric is enabled but the point cloud has no '" + config_.photometric_channel +
                       "' field; photometric terms will not be used."
-                : std::string("intensity_constraint/intensity_disagreement_gate is enabled but the point cloud has no "
+                : std::string("intensity_constraint/intensity_disagreement_gate/wall_speed_correction is enabled but the point cloud has no "
                               "usable 'reflectivity' (uint16) or 'intensity' (float32) field; the intensity "
                               "feature(s) will not fire."));
       warned_intensity_missing_ = true;

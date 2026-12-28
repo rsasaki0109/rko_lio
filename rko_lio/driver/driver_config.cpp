@@ -344,6 +344,8 @@ DriverConfig declare_driver_config(Parameters& params) {
       "gyro_bias_standstill_max_rate_rad_s", config.lio.gyro_bias_standstill_max_rate_rad_s);
   config.lio.gyro_bias_start_sec =
       params.declare<double>("gyro_bias_start_sec", config.lio.gyro_bias_start_sec);
+  config.lio.wall_speed_correction =
+      params.declare<bool>("wall_speed_correction", config.lio.wall_speed_correction);
   config.lio.vehicle_stall_guard =
       params.declare<bool>("vehicle_stall_guard", config.lio.vehicle_stall_guard);
   config.lio.stall_guard.window_sec =

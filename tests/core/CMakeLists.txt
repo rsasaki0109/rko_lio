@@ -38,6 +38,7 @@ compat_target_sources(
           test_inertial_window.cpp
           test_gait_speed.cpp
           test_pose_history.cpp
+          test_wall_speed.cpp
           test_weakest_translation_share.cpp
   PUBLIC
   FILE_SET
