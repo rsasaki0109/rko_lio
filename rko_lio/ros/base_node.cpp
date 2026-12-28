@@ -721,14 +721,15 @@ BaseNode::process_lidar_intensity(const sensor_msgs::msg::PointCloud2::ConstShar
     }
     return values;
   }
-  const bool intensity_needed = lio->config.intensity_constraint || lio->config.intensity_disagreement_gate;
+  const bool intensity_needed = lio->config.intensity_constraint || lio->config.intensity_disagreement_gate ||
+                                lio->config.wall_speed_correction;
   if (!intensity_needed) {
     return {};
   }
   std::vector<float> intensities = utils::point_cloud2_to_intensity(lidar_msg);
   if (intensities.empty()) {
     RCLCPP_WARN_STREAM_ONCE(node->get_logger(),
-                            "intensity_constraint/intensity_disagreement_gate is enabled but the point cloud on "
+                            "intensity_constraint/intensity_disagreement_gate/wall_speed_correction is enabled but the point cloud on "
                                 << lidar_topic
                                 << " has no usable 'reflectivity' (uint16) or 'intensity' (float32) field; the "
                                    "intensity feature(s) will not fire.");
@@ -1457,6 +1458,10 @@ void BaseNode::dump_results_to_disk(const std::filesystem::path& results_dir, co
     if (lio->config.vehicle_stall_guard) {
       std::cout << "Stall guard held the speed on " << lio->stall_guard.held_scan_count << " scans ("
                 << lio->stall_guard.hold_count << " stalls)\n";
+    }
+    if (lio->config.wall_speed_correction) {
+      std::cout << "Wall speed corrected " << lio->wall_speed.corrected_scan_count << " scans ("
+                << lio->wall_speed.correction_count << " times)\n";
     }
     if (lio->config.max_tilt_correction_deg > 0.0) {
       std::cout << "Tilt correction limited on " << lio->tilt_correction_limited_count << " scans";

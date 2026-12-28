@@ -2741,6 +2741,31 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
       }
     }
 
+    // A tunnel's walls tell the speed the registration cannot see; before the limits and the stall
+    // guard, which then judge the corrected step.
+    if (config.wall_speed_correction && intensities != nullptr && intensities->size() == scan.size()) {
+      const double wall_dt = to_seconds(current_lidar_time - lidar_state.time);
+      const Eigen::Vector3d step_body =
+          optimized_pose.so3().inverse() * (optimized_pose.translation() - lidar_state.pose.translation());
+      if (!wall_speed.correcting() && wall_dt > 0.0 && step_body.norm() > config.wall_speed.min_speed_mps * wall_dt) {
+        // The direction of travel in the body: slowly, a scan's own step is noisy.
+        const Eigen::Vector3d direction = step_body.normalized();
+        _wall_axis_body = _wall_axis_body ? (0.95 * *_wall_axis_body + 0.05 * direction).normalized() : direction;
+      }
+      if (_wall_axis_body && wall_dt > 0.0) {
+        std::vector<double> seconds(timestamps.size());
+        std::transform(timestamps.begin(), timestamps.end(), seconds.begin(),
+                       [](const Nsec& time) { return to_seconds(time); });
+        const double registered = step_body.dot(*_wall_axis_body) / wall_dt;
+        const WallSpeed::Result walls =
+            wall_speed.update(scan, seconds, *intensities, _photometric_base_from_cloud.translation(),
+                              optimized_pose.so3().matrix(), *_wall_axis_body, registered, config.wall_speed);
+        if (walls.correct) {
+          optimized_pose.translation() +=
+              (walls.speed - registered) * wall_dt * (optimized_pose.so3() * *_wall_axis_body);
+        }
+      }
+    }
     // The correction limit guards a registration that cannot see the travel (a tunnel's axis);
     // where it sees every direction of translation (a stairwell), its correction stands.
     bool limit_correction = true;

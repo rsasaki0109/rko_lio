@@ -44,6 +44,7 @@
 #include "selective_visual_fusion.hpp"
 #include "stall_guard.hpp"
 #include "voxel_hash_map.hpp"
+#include "wall_speed.hpp"
 #include "util.hpp"
 #include <algorithm>
 #include <array>
@@ -516,6 +517,10 @@ public:
     /** Hold a vehicle's speed while its registration stalls (see stall_guard.hpp). */
     bool vehicle_stall_guard = false;
     StallGuardConfig stall_guard;
+    /** Take a vehicle's speed along a tunnel from the reflectivity of its walls where they
+     *  contradict the registration (see wall_speed.hpp). Needs per-point intensities. Default off. */
+    bool wall_speed_correction = false;
+    WallSpeedConfig wall_speed;
 
     /** Sliding window length (s) for the world-frame accelerometer mean. Long enough that
      *  quasi-steady body acceleration averages out; short enough that the drift being
@@ -1201,6 +1206,9 @@ public:
    *  applied_count gives the mean correction angle per applied scan. */
   /** Speed hold for a stalled vehicle registration (vehicle_stall_guard). */
   StallGuard stall_guard;
+
+  /** Speed from a tunnel's walls (wall_speed_correction). */
+  WallSpeed wall_speed;
   /** Scans whose roll/pitch correction hit max_tilt_correction_deg. */
   std::size_t tilt_correction_limited_count = 0;
   /** Scans whose yaw correction hit max_yaw_correction_deg. */
@@ -1366,6 +1374,7 @@ private:
   std::optional<VisualPosePrior> _visual_pose_prior;
 
   /** One-shot radar velocity prior consumed by the next scan; never reused after rejection. */
+  std::optional<Eigen::Vector3d> _wall_axis_body;  // the direction of travel, for wall_speed
   std::optional<RadarVelocityPrior> _radar_velocity_prior;
 
   /** Consecutive scans with a radar-vs-ICP velocity disagreement. */
