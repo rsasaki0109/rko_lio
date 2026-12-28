@@ -41,26 +41,28 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <vector>
 
 namespace rko_lio::core {
 
 struct WallSpeedConfig {
-  /** Work above this speed (m/s): below it, the walls themselves are in the mean. */
+  /** Start a correction above this speed (m/s), and let agreement end one only above it. */
   double min_speed_mps = 2.0;
   /** Search this far (m/s) around the speed so far. */
   double search_mps = 1.6;
   /** Least correlation of a scan pair that counts. */
   double min_correlation = 0.2;
-  /** Correct the registration once the walls contradict it by more than this (m/s)... */
-  double enter_disagreement_mps = 0.7;
-  /** ...and correlate better at their own speed than at its, by this. */
-  double enter_correlation_margin = 0.1;
-  /** Both over so many scans in a row; and as many of agreement end the correction. */
-  int confirm_scans = 10;
-  /** Agreement, to end it (m/s). */
+  /** Correct the registration once the walls are faster than it by more than this (m/s)... */
+  double enter_disagreement_mps = 1.0;
+  /** ...and the sum over the scans of how much better they correlate at their own speed reaches this. */
+  double enter_evidence = 1.0;
+  /** So many scans of agreement within `exit_agreement_mps` in a row end the correction. */
+  int exit_scans = 30;
   double exit_agreement_mps = 0.5;
+  /** So do so many of a registration faster than the walls: they are traffic, then. */
+  int exit_slower_scans = 10;
 };
 
 class WallSpeed {
@@ -87,49 +89,58 @@ public:
                 const Eigen::Matrix3d& rotation,
                 const Eigen::Vector3d& axis,
                 const double registered_speed,
+                const double acceleration,
                 const WallSpeedConfig& config) {
     Scan scan = make_scan(points, seconds, intensities, origin, rotation, axis);
     Result result;
-    const bool long_enough = _scans.size() >= kHistory / 2;
+    const bool long_enough = _mean_scans.size() >= kHistory / 2;
     // Start from the registration, and again when the walls no longer tell or agree with it.
-    if (!_speed || (!_correcting && (_missed > kMaxMissed || *_speed < config.min_speed_mps))) {
-      _speed = registered_speed;
+    if (!_speed || (!_correcting && (_missed > kMaxMissed || !long_enough))) {
+      restart(registered_speed);
     }
-    if (long_enough && *_speed >= config.min_speed_mps) {
-      measure(scan, registered_speed, axis, config, result);
+    if (long_enough) {
+      measure(scan, registered_speed, acceleration, axis, config, result);
     }
     if (result.measured) {
       _missed = 0;
     } else {
       ++_missed;
     }
-    result.speed = *_speed;
-    const double disagreement = std::abs(*_speed - registered_speed);
+    // Traffic alongside goes the car's way: taken for walls, it makes the car seem slower, never
+    // faster. So walls faster than the registration are believed, slower ones are not.
+    const double excess = *_speed - registered_speed;
     if (_correcting) {
-      _agreements = disagreement < config.exit_agreement_mps ? _agreements + 1 : 0;
-      if (_agreements >= config.confirm_scans || _missed > kMaxMissed || *_speed < config.min_speed_mps)
-        reset_state();
-    } else if (result.measured && disagreement > config.enter_disagreement_mps &&
-               result.correlation > result.at_registered + config.enter_correlation_margin) {
-      if (++_doubts >= config.confirm_scans) {
+      _speed = std::max(0.0, *_speed);
+      // At a standstill a stalled registration agrees, too: that proves nothing.
+      if (*_speed >= config.min_speed_mps)
+        _agreements = std::abs(excess) < config.exit_agreement_mps ? _agreements + 1 : 0;
+      _slower = result.measured && excess < -config.enter_disagreement_mps ? _slower + 1 : 0;
+      if (_agreements >= config.exit_scans || _slower >= config.exit_slower_scans || _missed > kMaxMissed)
+        restart(registered_speed);
+    } else {
+      // How much better the walls fit their own speed than the registration's, summed up.
+      if (*_speed >= config.min_speed_mps && excess > config.enter_disagreement_mps) {
+        _evidence = std::max(0.0, _evidence + std::clamp(result.correlation - result.at_registered, -0.1, 0.2));
+      } else {
+        _evidence = std::max(0.0, _evidence - 0.1);
+      }
+      _slower = excess < -config.enter_disagreement_mps ? _slower + 1 : 0;
+      // The sensor's own pattern can win for a moment at zero speed; the truth wins for good.
+      _refuted = result.measured && excess > config.enter_disagreement_mps && result.at_registered >= result.correlation
+                     ? _refuted + 1
+                     : 0;
+      if (_slower > 3 || _refuted > kMaxMissed) {
+        restart(registered_speed);
+      } else if (_evidence >= config.enter_evidence) {
         _correcting = true;
-        _agreements = 0;
+        _slower = 0;
         ++correction_count;
       }
-    } else {
-      _doubts = std::max(0, _doubts - 1);
-      // The sensor's own pattern can win for a moment at zero speed; the truth wins for good.
-      const bool refuted =
-          result.measured && disagreement > config.enter_disagreement_mps && result.at_registered >= result.correlation;
-      _refuted = refuted ? _refuted + 1 : 0;
-      if (_refuted > kMaxMissed) {
-        _speed = registered_speed;
-        _refuted = 0;
-      }
     }
+    result.speed = *_speed;
     result.correct = _correcting;
     corrected_scan_count += _correcting ? 1U : 0U;
-    push(std::move(scan));
+    push(std::move(scan), std::abs(*_speed));
     return result;
   }
 
@@ -139,10 +150,13 @@ public:
   std::size_t corrected_scan_count = 0;
 
 private:
+  static constexpr double kSpacing = 0.15;    // m at least between scans of the mean
   static constexpr std::size_t kHistory = 40; // scans of the mean (4 s at 10 Hz)
   static constexpr std::size_t kLag = 2;      // scans between the two compared
-  static constexpr int kMaxMissed = 30;       // scans without a measurement after which the walls' speed is dropped
-  static constexpr double kReach = 25.0;      // m ahead and behind
+  static constexpr double kGain = 0.3, kBiasGain = 0.01;
+  static constexpr double kMaxBias = 1.0; // m/s^2
+  static constexpr int kMaxMissed = 30;   // scans without a measurement after which the walls' speed is dropped
+  static constexpr double kReach = 25.0;  // m ahead and behind
   static constexpr double kNear = 2.5, kFar = 12.0; // m to the side
   static constexpr double kLow = -1.2, kHigh = 2.4; // m above the LiDAR: no road, no ceiling
   static constexpr double kCell = 0.1;              // m along the axis
@@ -204,12 +218,26 @@ private:
     }
   }
 
-  void push(Scan&& scan) {
-    add(scan, 1.0F);
-    _scans.push_back(std::move(scan));
-    if (_scans.size() > kHistory) {
-      add(_scans.front(), -1.0F);
-      _scans.pop_front();
+  /** Only scans some way apart go into the mean: at a standstill the walls would, too, and could not
+   *  be seen to move off again. */
+  void push(Scan&& scan, const double speed) {
+    const auto shared = std::make_shared<Scan>(std::move(scan));
+    if (!_recent.empty()) {
+      _travel += speed * (shared->end - _recent.back()->end);
+    }
+    _recent.push_back(shared);
+    if (_recent.size() > kLag) {
+      _recent.pop_front();
+    }
+    if (_travel < kSpacing) {
+      return;
+    }
+    _travel = 0.0;
+    add(*shared, 1.0F);
+    _mean_scans.push_back(shared);
+    if (_mean_scans.size() > kHistory) {
+      add(*_mean_scans.front(), -1.0F);
+      _mean_scans.pop_front();
     }
   }
 
@@ -247,7 +275,8 @@ private:
   static void unroll(Scan& scan, const Eigen::Matrix3d& reference, const Eigen::Vector3d& axis) {
     const Eigen::Matrix3f turn = (reference.transpose() * scan.rotation).cast<float>();
     const Eigen::Vector3f u = axis.cast<float>();
-    const Eigen::Vector3f side = u.unitOrthogonal(), up = u.cross(side);
+    const Eigen::Vector3f side = (reference.transpose() * Eigen::Vector3d::UnitZ()).cast<float>().cross(u).normalized();
+    const Eigen::Vector3f up = u.cross(side);
     scan.along.resize(scan.point.size());
     scan.around.resize(scan.point.size());
     for (std::size_t i = 0; i < scan.point.size(); ++i) {
@@ -302,26 +331,42 @@ private:
     }
   }
 
+  /** Each side of the road counts the same: a lorry alongside has a stronger pattern than a wall. */
   static double correlate(const Grid& a, const Grid& b) {
-    double ab = 0.0, aa = 0.0, bb = 0.0;
-    int n = 0;
-    for (std::size_t i = 0; i < a.value.size(); ++i) {
-      if (a.count[i] < 0.5F || b.count[i] < 0.5F)
-        continue;
-      ab += a.value[i] * b.value[i];
-      aa += a.value[i] * a.value[i];
-      bb += b.value[i] * b.value[i];
-      ++n;
+    double sum = 0.0;
+    int sides = 0;
+    for (const bool left : {false, true}) {
+      double ab = 0.0, aa = 0.0, bb = 0.0;
+      int n = 0;
+      for (int r = 0; r < kAround; ++r) {
+        if ((r >= kAround / 4 && r < 3 * kAround / 4) != left)
+          continue;
+        for (int i = r * kAlong; i < (r + 1) * kAlong; ++i) {
+          if (a.count[i] < 0.5F || b.count[i] < 0.5F)
+            continue;
+          ab += a.value[i] * b.value[i];
+          aa += a.value[i] * a.value[i];
+          bb += b.value[i] * b.value[i];
+          ++n;
+        }
+      }
+      if (n > 100 && aa > 0.0 && bb > 0.0) {
+        sum += ab / std::sqrt(aa * bb);
+        ++sides;
+      }
     }
-    return n > 100 && aa > 0.0 && bb > 0.0 ? ab / std::sqrt(aa * bb) : 0.0;
+    return sides > 0 ? sum / sides : 0.0;
   }
 
   void measure(Scan& scan,
                const double registered_speed,
+               const double acceleration,
                const Eigen::Vector3d& axis,
                const WallSpeedConfig& config,
                Result& result) {
-    Scan& before = _scans[_scans.size() - kLag];
+    if (_recent.size() < kLag)
+      return;
+    Scan& before = *_recent.front();
     const std::vector<float> now_values = residuals(scan), before_values = residuals(before);
     if (now_values.empty() || before_values.empty())
       return;
@@ -333,38 +378,52 @@ private:
       return correlate(_a, _b);
     };
     constexpr double kStep = 0.1;
-    const int half = static_cast<int>(std::lround(config.search_mps / kStep));
+    // Around the speed so far carried on by the accelerometer; wider once it is lost.
+    const double dt = std::clamp(scan.end - _recent.back()->end, 0.0, 0.5);
+    const double predicted = *_speed + (acceleration - _acceleration_bias) * dt;
+    const double reach = config.search_mps * (_correcting ? std::min(1.0 + 0.25 * _missed, 3.0) : 1.0);
+    const int half = static_cast<int>(std::lround(reach / kStep));
     std::vector<double> raw(2 * half + 1), score(2 * half + 1);
     int best = 0;
     for (int j = 0; j <= 2 * half; ++j) {
       const double d = (j - half) * kStep;
-      raw[j] = at(*_speed + d);
-      score[j] = raw[j] - 0.16 * d * d;
+      raw[j] = at(predicted + d);
+      score[j] = raw[j] - 0.4 * (d / reach) * (d / reach);
       if (score[j] > score[best])
         best = j;
     }
     result.correlation = raw[best];
     result.at_registered = at(registered_speed);
-    const double peak = *_speed + (best - half) * kStep;
-    if (raw[best] < config.min_correlation || best == 0 || best == 2 * half || std::abs(peak) < 0.3)
+    const double peak = predicted + (best - half) * kStep;
+    if (raw[best] < config.min_correlation || best == 0 || best == 2 * half)
       return;
     const double curve = score[best - 1] - 2.0 * score[best] + score[best + 1];
     const double fine = curve < 0.0 ? 0.5 * kStep * (score[best - 1] - score[best + 1]) / curve : 0.0;
-    *_speed += 0.3 * (peak + fine - *_speed);
+    const double innovation = peak + fine - predicted;
+    *_speed = predicted + kGain * innovation;
+    if (dt > 0.0) {
+      _acceleration_bias = std::clamp(_acceleration_bias - kBiasGain * innovation / dt, -kMaxBias, kMaxBias);
+    }
     result.measured = true;
   }
 
-  void reset_state() {
+  void restart(const double speed) {
+    _speed = speed;
+    _acceleration_bias = 0.0;
     _correcting = false;
-    _doubts = _agreements = _refuted = 0;
+    _evidence = 0.0;
+    _agreements = _refuted = _slower = 0;
   }
 
-  std::deque<Scan> _scans;
+  std::deque<std::shared_ptr<Scan>> _mean_scans, _recent;
+  double _acceleration_bias = 0.0; // m/s^2, mostly gravity on a slope
+  double _travel = 0.0;            // m since the last scan of the mean
   std::vector<float> _sum, _count;
   Grid _a, _b;
   std::optional<double> _speed;
   bool _correcting = false;
-  int _doubts = 0, _agreements = 0, _missed = 0, _refuted = 0;
+  double _evidence = 0.0;
+  int _agreements = 0, _missed = 0, _refuted = 0, _slower = 0;
 };
 
 } // namespace rko_lio::core
