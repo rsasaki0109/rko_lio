@@ -31,6 +31,7 @@
 #include <vector>
 
 namespace {
+using rko_lio::core::Standstill;
 using rko_lio::core::WallSpeed;
 using rko_lio::core::WallSpeedConfig;
 
@@ -47,7 +48,7 @@ public:
       b = 30.0F * unit(random);
   }
 
-  WallSpeed::Result scan(WallSpeed& walls, const double speed, const double registered) {
+  WallSpeed::Result scan(WallSpeed& walls, const double speed, const double registered, const bool standing = false) {
     std::vector<Eigen::Vector3d> points;
     std::vector<double> seconds;
     std::vector<float> intensities;
@@ -72,13 +73,14 @@ public:
     }
     position += speed * 0.1;
     time += 0.1;
-    const double acceleration = (speed - _speed) / 0.1;
+    const double acceleration = (speed - _speed) / 0.1 + accelerometer_bias;
     _speed = speed;
     return walls.update(points, seconds, intensities, Eigen::Vector3d::Zero(), Eigen::Matrix3d::Identity(),
-                        Eigen::Vector3d::UnitX(), registered, acceleration, WallSpeedConfig{});
+                        Eigen::Vector3d::UnitX(), registered, acceleration, standing, WallSpeedConfig{});
   }
 
   double position = 0.0, time = 0.0;
+  double accelerometer_bias = 0.0;
   bool invalid_intensities = false;
   bool traffic = false; // cars on both sides keep up with the car and hide the walls
 
@@ -161,6 +163,66 @@ TEST_CASE("Wall speed: follows a stop in the tunnel and the start after it", "[w
   drive(-3.0, 40);
   drive(0.0, 80); // longer than the mean's 4 s
   drive(2.0, 80);
+}
+
+TEST_CASE("Wall speed: a slow car is corrected, too", "[wall_speed]") {
+  Tunnel tunnel(20.0);
+  WallSpeed walls;
+  for (int i = 0; i < 80; ++i)
+    tunnel.scan(walls, 1.5, 1.5);
+  REQUIRE(walls.correction_count == 0U);
+  WallSpeed::Result result;
+  for (int i = 0; i < 40; ++i)
+    result = tunnel.scan(walls, 1.5, 0.0);
+  REQUIRE(result.correct);
+  REQUIRE_THAT(result.speed, Catch::Matchers::WithinAbs(1.5, 0.2));
+}
+
+TEST_CASE("Wall speed: a known standstill gives the speed and the accelerometer's bias", "[wall_speed]") {
+  Tunnel tunnel(20.0);
+  WallSpeed walls;
+  for (int i = 0; i < 60; ++i)
+    tunnel.scan(walls, 5.0, 5.0);
+  for (int i = 0; i < 20; ++i)
+    tunnel.scan(walls, 5.0, 0.0);
+  double speed = 5.0;
+  for (; speed > 0.0; speed -= 0.25)
+    tunnel.scan(walls, speed, 0.0);
+  tunnel.accelerometer_bias = 0.4;
+  for (int i = 0; i < 60; ++i) {
+    const WallSpeed::Result result = tunnel.scan(walls, 0.0, -0.3, true);
+    REQUIRE(result.correct);
+    REQUIRE(result.speed == 0.0);
+  }
+  // Off again, gently.
+  speed = 0.0;
+  for (int i = 0; i < 60; ++i) {
+    speed = std::min(2.0, speed + 0.05);
+    const WallSpeed::Result result = tunnel.scan(walls, speed, 0.0);
+    REQUIRE(result.correct);
+    REQUIRE_THAT(result.speed, Catch::Matchers::WithinAbs(speed, 0.3));
+  }
+}
+
+TEST_CASE("Standstill: a second of a quiet IMU, and no longer once it moves", "[wall_speed]") {
+  std::mt19937 random(3);
+  std::normal_distribution<double> unit(0.0, 1.0);
+  Standstill standstill;
+  const auto scan = [&](const double gyroscope, const double accelerometer, const double acceleration) {
+    for (int i = 0; i < 20; ++i)
+      standstill.add(Eigen::Vector3d(0.01, 0.0, gyroscope * unit(random)),
+                     Eigen::Vector3d(acceleration + accelerometer * unit(random), 0.0, 9.8));
+    return standstill.next_scan();
+  };
+  for (int i = 0; i < 9; ++i)
+    REQUIRE_FALSE(scan(4e-4, 0.02, 0.0));
+  REQUIRE(scan(4e-4, 0.02, 0.0));
+  REQUIRE_FALSE(scan(4e-4, 0.02, 0.5)); // pulls away smoothly
+  for (int i = 0; i < 20; ++i)
+    scan(4e-4, 0.02, 0.0);
+  REQUIRE_FALSE(standstill.next_scan()); // a scan without any IMU data
+  for (int i = 0; i < 20; ++i)
+    REQUIRE_FALSE(scan(0.02, 0.4, 0.0)); // a running engine
 }
 
 TEST_CASE("Wall speed: traffic that keeps up is not taken for a stop", "[wall_speed]") {

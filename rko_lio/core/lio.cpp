@@ -1178,6 +1178,9 @@ void LIO::add_imu_measurement(const ImuControl& base_imu) {
   imu_state.time = base_imu.time;
 
   interval_stats.update(unbiased_ang_vel, unbiased_accel, compensated_accel);
+  if (config.wall_speed_correction) {
+    _standstill.add(unbiased_ang_vel, unbiased_accel);
+  }
   if (config.relevel_on_reset) {
     _body_accel_window.emplace_back(base_imu.time, unbiased_accel);
     _body_accel_window_sum += unbiased_accel;
@@ -2743,11 +2746,13 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
 
     // A tunnel's walls tell the speed the registration cannot see; before the limits and the stall
     // guard, which then judge the corrected step.
+    const bool standing = config.wall_speed_correction && _standstill.next_scan();
     if (config.wall_speed_correction && intensities != nullptr && intensities->size() == scan.size()) {
       const double wall_dt = to_seconds(current_lidar_time - lidar_state.time);
       const Eigen::Vector3d step_body =
           optimized_pose.so3().inverse() * (optimized_pose.translation() - lidar_state.pose.translation());
-      if (!wall_speed.correcting() && wall_dt > 0.0 && step_body.norm() > config.wall_speed.min_speed_mps * wall_dt) {
+      if (!wall_speed.correcting() && wall_dt > 0.0 &&
+          step_body.norm() > config.wall_speed.exit_min_speed_mps * wall_dt) {
         // The direction of travel in the body: slowly, a scan's own step is noisy.
         const Eigen::Vector3d direction = step_body.normalized();
         _wall_axis_body = _wall_axis_body ? (0.95 * *_wall_axis_body + 0.05 * direction).normalized() : direction;
@@ -2763,7 +2768,7 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
                 : 0.0;
         const WallSpeed::Result walls = wall_speed.update(
             scan, seconds, *intensities, _photometric_base_from_cloud.translation(), optimized_pose.so3().matrix(),
-            *_wall_axis_body, registered, acceleration, config.wall_speed);
+            *_wall_axis_body, registered, acceleration, standing, config.wall_speed);
         if (walls.correct) {
           optimized_pose.translation() +=
               (walls.speed - registered) * wall_dt * (optimized_pose.so3() * *_wall_axis_body);

@@ -31,6 +31,10 @@
 // left belongs to the walls (joints, stains, signs, paint) and slides past at the true speed: two
 // scans 0.2 s apart correlate at it. A vehicle's speed cannot jump, so the search stays near the
 // speed so far, which keeps it off what is left of the pattern at zero.
+//
+// In stop-and-go traffic that is not enough: a car creeping at a false 0.5 m/s fills the mean with
+// the walls it stands beside. So where the IMU is quiet enough to tell, a standstill sets the speed
+// to zero and shows the accelerometer's bias, which then carries the speed through the start.
 
 #pragma once
 
@@ -48,14 +52,18 @@
 namespace rko_lio::core {
 
 struct WallSpeedConfig {
-  /** Start a correction above this speed (m/s), and let agreement end one only above it. */
-  double min_speed_mps = 2.0;
+  /** Start a correction above this speed (m/s). */
+  double min_speed_mps = 0.5;
+  /** Agreement ends one only above this speed: a stalled registration agrees with a slow car, too. */
+  double exit_min_speed_mps = 2.0;
   /** Search this far (m/s) around the speed so far. */
   double search_mps = 1.6;
   /** Least correlation of a scan pair that counts. */
   double min_correlation = 0.2;
-  /** Correct the registration once the walls are faster than it by more than this (m/s)... */
+  /** Correct the registration once the walls are faster than it by more than this (m/s), or by this
+   *  share of their speed if that is less... */
   double enter_disagreement_mps = 1.0;
+  double enter_disagreement_share = 0.4;
   /** ...and the sum over the scans of how much better they correlate at their own speed reaches this. */
   double enter_evidence = 1.0;
   /** So many scans of agreement within `exit_agreement_mps` in a row end the correction. */
@@ -63,6 +71,56 @@ struct WallSpeedConfig {
   double exit_agreement_mps = 0.5;
   /** So do so many of a registration faster than the walls: they are traffic, then. */
   int exit_slower_scans = 10;
+};
+
+/**
+ * A vehicle at rest, from the IMU: over the last second neither gyroscope nor accelerometer moves.
+ * A running engine or a noisy IMU hides that; then it never says so.
+ */
+class Standstill {
+public:
+  void add(const Eigen::Vector3d& gyroscope, const Eigen::Vector3d& accelerometer) {
+    Sums& sums = _scans.back();
+    ++sums.n;
+    sums.gyroscope += gyroscope;
+    sums.accelerometer += accelerometer;
+    sums.gyroscope_squares += gyroscope.squaredNorm();
+    sums.accelerometer_squares += accelerometer.squaredNorm();
+  }
+
+  /** At the end of each scan. */
+  bool next_scan() {
+    Sums all;
+    bool complete = _scans.size() == kScans;
+    for (const Sums& sums : _scans) {
+      complete = complete && sums.n > 0;
+      all.n += sums.n;
+      all.gyroscope += sums.gyroscope;
+      all.accelerometer += sums.accelerometer;
+      all.gyroscope_squares += sums.gyroscope_squares;
+      all.accelerometer_squares += sums.accelerometer_squares;
+    }
+    if (_scans.size() == kScans) {
+      _scans.pop_front();
+    }
+    _scans.emplace_back();
+    const auto quiet = [&all](const Eigen::Vector3d& sum, const double squares, const double deviation) {
+      return squares / all.n - (sum / all.n).squaredNorm() < deviation * deviation;
+    };
+    return complete && quiet(all.gyroscope, all.gyroscope_squares, kGyroscope) &&
+           quiet(all.accelerometer, all.accelerometer_squares, kAccelerometer);
+  }
+
+private:
+  static constexpr std::size_t kScans = 10;
+  static constexpr double kGyroscope = 0.001;    // rad/s
+  static constexpr double kAccelerometer = 0.06; // m/s^2
+  struct Sums {
+    int n = 0;
+    Eigen::Vector3d gyroscope = Eigen::Vector3d::Zero(), accelerometer = Eigen::Vector3d::Zero();
+    double gyroscope_squares = 0.0, accelerometer_squares = 0.0;
+  };
+  std::deque<Sums> _scans{Sums{}};
 };
 
 class WallSpeed {
@@ -79,7 +137,7 @@ public:
    * One scan. `points`, `seconds` (any common origin) and `intensities` belong together; the points
    * are in the body frame, `origin` is the LiDAR in it. `rotation`: the body's attitude at the
    * scan's end; `axis`: the unit direction of travel in the body frame; `registered_speed`: the
-   * registration's speed along it.
+   * registration's speed along it; `acceleration`: the accelerometer's; `standing`: known to be at rest.
    */
   template <typename Points>
   Result update(const Points& points,
@@ -90,9 +148,23 @@ public:
                 const Eigen::Vector3d& axis,
                 const double registered_speed,
                 const double acceleration,
+                const bool standing,
                 const WallSpeedConfig& config) {
     Scan scan = make_scan(points, seconds, intensities, origin, rotation, axis);
     Result result;
+    if (standing && _speed) {
+      // The one speed that is known for sure, and all the accelerometer shows is its bias.
+      _speed = 0.0;
+      _acceleration_bias += 0.1 * (acceleration - _acceleration_bias);
+      _missed = 0;
+      _evidence = 0.0;
+      _agreements = _refuted = _slower = 0;
+      _stood = scan.end;
+      result.correct = _correcting;
+      corrected_scan_count += _correcting ? 1U : 0U;
+      push(std::move(scan), 0.0);
+      return result;
+    }
     const bool long_enough = _mean_scans.size() >= kHistory / 2;
     // Start from the registration, and again when the walls no longer tell or agree with it.
     if (!_speed || (!_correcting && (_missed > kMaxMissed || !long_enough))) {
@@ -112,23 +184,22 @@ public:
     if (_correcting) {
       _speed = std::max(0.0, *_speed);
       // At a standstill a stalled registration agrees, too: that proves nothing.
-      if (*_speed >= config.min_speed_mps)
+      if (*_speed >= config.exit_min_speed_mps)
         _agreements = std::abs(excess) < config.exit_agreement_mps ? _agreements + 1 : 0;
       _slower = result.measured && excess < -config.enter_disagreement_mps ? _slower + 1 : 0;
       if (_agreements >= config.exit_scans || _slower >= config.exit_slower_scans || _missed > kMaxMissed)
         restart(registered_speed);
     } else {
       // How much better the walls fit their own speed than the registration's, summed up.
-      if (*_speed >= config.min_speed_mps && excess > config.enter_disagreement_mps) {
+      const double enough = std::min(config.enter_disagreement_mps, config.enter_disagreement_share * *_speed);
+      if (*_speed >= config.min_speed_mps && excess > enough) {
         _evidence = std::max(0.0, _evidence + std::clamp(result.correlation - result.at_registered, -0.1, 0.2));
       } else {
         _evidence = std::max(0.0, _evidence - 0.1);
       }
       _slower = excess < -config.enter_disagreement_mps ? _slower + 1 : 0;
       // The sensor's own pattern can win for a moment at zero speed; the truth wins for good.
-      _refuted = result.measured && excess > config.enter_disagreement_mps && result.at_registered >= result.correlation
-                     ? _refuted + 1
-                     : 0;
+      _refuted = result.measured && excess > enough && result.at_registered >= result.correlation ? _refuted + 1 : 0;
       if (_slower > 3 || _refuted > kMaxMissed) {
         restart(registered_speed);
       } else if (_evidence >= config.enter_evidence) {
@@ -381,7 +452,14 @@ private:
     // Around the speed so far carried on by the accelerometer; wider once it is lost.
     const double dt = std::clamp(scan.end - _recent.back()->end, 0.0, 0.5);
     const double predicted = *_speed + (acceleration - _acceleration_bias) * dt;
-    const double reach = config.search_mps * (_correcting ? std::min(1.0 + 0.25 * _missed, 3.0) : 1.0);
+    double reach = config.search_mps * (_correcting ? std::min(1.0 + 0.25 * _missed, 3.0) : 1.0);
+    double slowing = 1.0;
+    if (_stood) {
+      // After a standstill the accelerometer, its bias just seen, tells the speed well for a while,
+      // and what is left of the sensor's own pattern is still near: it draws the speed to zero, never up.
+      slowing = std::min(1.0, (0.3 + 0.1 * (scan.end - *_stood)) / config.search_mps);
+      reach *= slowing;
+    }
     const int half = static_cast<int>(std::lround(reach / kStep));
     std::vector<double> raw(2 * half + 1), score(2 * half + 1);
     int best = 0;
@@ -400,9 +478,10 @@ private:
     const double curve = score[best - 1] - 2.0 * score[best] + score[best + 1];
     const double fine = curve < 0.0 ? 0.5 * kStep * (score[best - 1] - score[best + 1]) / curve : 0.0;
     const double innovation = peak + fine - predicted;
-    *_speed = predicted + kGain * innovation;
+    const double weight = innovation < 0.0 ? slowing : 1.0;
+    *_speed = predicted + weight * kGain * innovation;
     if (dt > 0.0) {
-      _acceleration_bias = std::clamp(_acceleration_bias - kBiasGain * innovation / dt, -kMaxBias, kMaxBias);
+      _acceleration_bias = std::clamp(_acceleration_bias - weight * kBiasGain * innovation / dt, -kMaxBias, kMaxBias);
     }
     result.measured = true;
   }
@@ -417,6 +496,7 @@ private:
 
   std::deque<std::shared_ptr<Scan>> _mean_scans, _recent;
   double _acceleration_bias = 0.0; // m/s^2, mostly gravity on a slope
+  std::optional<double> _stood;    // s, the last scan at rest
   double _travel = 0.0;            // m since the last scan of the mean
   std::vector<float> _sum, _count;
   Grid _a, _b;

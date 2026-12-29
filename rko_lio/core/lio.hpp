@@ -1374,6 +1374,7 @@ private:
   std::optional<VisualPosePrior> _visual_pose_prior;
 
   /** One-shot radar velocity prior consumed by the next scan; never reused after rejection. */
+  Standstill _standstill;                          // for wall_speed
   std::optional<Eigen::Vector3d> _wall_axis_body;  // the direction of travel, for wall_speed
   std::optional<RadarVelocityPrior> _radar_velocity_prior;
 
