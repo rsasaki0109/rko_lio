@@ -107,6 +107,29 @@ inline GravityAlignmentCorrection compute_gravity_alignment_correction(const Eig
   return result;
 }
 
+/** The vehicle's own acceleration between scans, from the change of its velocity in the world frame.
+ *  A car that brakes from 11 m/s to a stop within the window leaves 0.55 m/s^2 in the mean of 20 s,
+ *  which looks like 3 degrees of tilt; taken off each sample, only gravity is left. */
+class OwnAcceleration {
+public:
+  /** Mean acceleration since the last call (zero at the first one). `seconds`: time since then. */
+  Eigen::Vector3d update(const Eigen::Vector3d& world_velocity, const double seconds) {
+    const Eigen::Vector3d acceleration =
+        _velocity && seconds > 0.0 ? Eigen::Vector3d((world_velocity - *_velocity) / seconds) : Eigen::Vector3d::Zero();
+    _velocity = world_velocity;
+    return acceleration;
+  }
+  /** The world frame has been turned. */
+  void rotate(const Sophus::SO3d& correction) {
+    if (_velocity)
+      _velocity = correction * *_velocity;
+  }
+  void reset() { _velocity.reset(); }
+
+private:
+  std::optional<Eigen::Vector3d> _velocity;
+};
+
 /** One IMU interval between two registered scans: midpoint time (s), length (s), and the mean raw
  *  (gravity-inclusive) accelerometer sample rotated into the world frame. */
 struct WorldSpecificForceInterval {

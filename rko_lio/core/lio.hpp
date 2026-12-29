@@ -550,6 +550,11 @@ public:
      *  the alignment goes dormant instead of injecting a false correction. */
     double gravity_alignment_max_yaw_rate_rad_s = 0.05;
 
+    /** Take the vehicle's own acceleration, the change of the registered velocity, off the window's
+     *  samples. Without it a car that brakes to a stop is tilted by several degrees. It levels the
+     *  IMU: an error of the extrinsics' pitch then shows in the height. Default off. */
+    bool gravity_alignment_subtract_motion = false;
+
     /** Apply the gravity alignment as a rigid re-levelling of the local frame instead of
      *  rotating only the new pose: the pose, the previous pose, the local map and the window
      *  are all rotated about the current position. A pose-only correction disagrees with the
@@ -1441,6 +1446,7 @@ private:
   /** Sliding window of (scan time, world-frame raw-accelerometer interval mean) samples for
    *  gravity_window_alignment. Entries older than gravity_window_sec are dropped each scan. */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _gravity_alignment_window;
+  OwnAcceleration _own_acceleration; // for gravity_alignment_subtract_motion
   /** Body-frame accelerometer samples (bias-corrected) of the last gravity_window_sec, and their
    *  sum (relevel_on_reset). */
   std::deque<std::pair<Nsec, Eigen::Vector3d>> _body_accel_window;
