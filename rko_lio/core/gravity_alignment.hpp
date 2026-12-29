@@ -130,6 +130,17 @@ private:
   std::optional<Eigen::Vector3d> _velocity;
 };
 
+/** The step to take off the gyro bias after a scan: the roll and pitch by which registration and
+ *  levelling together turned the pose away from the gyro's prediction, in the body frame, over the time
+ *  constant. The levelling keeps the pose bounded, so over time only the bias is left in that sum: what
+ *  the registration alone pulls the pose by is taken back by the levelling. */
+inline Eigen::Vector3d
+gyro_bias_step(const Sophus::SO3d& predicted, const Sophus::SO3d& kept, const double time_constant_sec) {
+  const Eigen::Vector3d turned = (predicted.inverse() * kept).log();
+  const Eigen::Vector3d up = kept.inverse() * Eigen::Vector3d::UnitZ();
+  return (turned - turned.dot(up) * up) / time_constant_sec;
+}
+
 /** One IMU interval between two registered scans: midpoint time (s), length (s), and the mean raw
  *  (gravity-inclusive) accelerometer sample rotated into the world frame. */
 struct WorldSpecificForceInterval {
