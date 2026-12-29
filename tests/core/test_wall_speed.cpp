@@ -22,6 +22,7 @@
  * SOFTWARE.
  */
 #include "rko_lio/core/wall_speed.hpp"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
@@ -60,7 +61,7 @@ public:
         if (std::abs(ray.y()) < 0.15)
           continue;
         const Eigen::Vector3d p = ray * (4.0 / std::abs(ray.y()));
-        const int patch = static_cast<int>(std::floor((x + p.x()) / 0.4)) + 1000;
+        const int patch = static_cast<int>(std::floor(((traffic ? 0.0 : x) + p.x()) / 0.4)) + 1000;
         const int side = p.y() > 0.0 ? 1 : 0;
         points.push_back(p);
         seconds.push_back(time + t);
@@ -71,15 +72,18 @@ public:
     }
     position += speed * 0.1;
     time += 0.1;
+    const double acceleration = (speed - _speed) / 0.1;
+    _speed = speed;
     return walls.update(points, seconds, intensities, Eigen::Vector3d::Zero(), Eigen::Matrix3d::Identity(),
-                        Eigen::Vector3d::UnitX(), registered, WallSpeedConfig{});
+                        Eigen::Vector3d::UnitX(), registered, acceleration, WallSpeedConfig{});
   }
 
   double position = 0.0, time = 0.0;
   bool invalid_intensities = false;
+  bool traffic = false; // cars on both sides keep up with the car and hide the walls
 
 private:
-  double _contrast;
+  double _contrast, _speed = 0.0;
   float _texture[4096], _bias[16];
 };
 
@@ -111,7 +115,7 @@ TEST_CASE("Wall speed: follows the walls through a stall", "[wall_speed]") {
     }
   }
   // The registration has recovered: hand back to it.
-  for (int i = 0; i < 20; ++i)
+  for (int i = 0; i < 40; ++i)
     result = tunnel.scan(walls, speed, speed);
   REQUIRE_FALSE(result.correct);
   REQUIRE(walls.correction_count == 1U);
@@ -135,5 +139,37 @@ TEST_CASE("Wall speed: the car may stop", "[wall_speed]") {
     const double speed = std::max(0.0, 8.0 - 0.2 * i); // 2 m/s^2
     REQUIRE_FALSE(tunnel.scan(walls, speed, speed).correct);
   }
+}
+
+TEST_CASE("Wall speed: follows a stop in the tunnel and the start after it", "[wall_speed]") {
+  Tunnel tunnel(20.0);
+  WallSpeed walls;
+  for (int i = 0; i < 60; ++i)
+    tunnel.scan(walls, 10.0, 10.0);
+  // The registration stalls for good.
+  for (int i = 0; i < 20; ++i)
+    tunnel.scan(walls, 10.0, 0.0);
+  double speed = 10.0;
+  const auto drive = [&](const double acceleration, const int scans) {
+    for (int i = 0; i < scans; ++i) {
+      speed = std::clamp(speed + 0.1 * acceleration, 0.0, 10.0);
+      const WallSpeed::Result result = tunnel.scan(walls, speed, 0.0);
+      REQUIRE(result.correct);
+      REQUIRE_THAT(result.speed, Catch::Matchers::WithinAbs(speed, 0.6));
+    }
+  };
+  drive(-3.0, 40);
+  drive(0.0, 80); // longer than the mean's 4 s
+  drive(2.0, 80);
+}
+
+TEST_CASE("Wall speed: traffic that keeps up is not taken for a stop", "[wall_speed]") {
+  Tunnel tunnel(20.0);
+  WallSpeed walls;
+  for (int i = 0; i < 60; ++i)
+    tunnel.scan(walls, 5.0, 5.0);
+  tunnel.traffic = true;
+  for (int i = 0; i < 100; ++i)
+    REQUIRE_FALSE(tunnel.scan(walls, 5.0, 5.0).correct);
 }
 } // namespace

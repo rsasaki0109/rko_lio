@@ -2757,9 +2757,13 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
         std::transform(timestamps.begin(), timestamps.end(), seconds.begin(),
                        [](const Nsec& time) { return to_seconds(time); });
         const double registered = step_body.dot(*_wall_axis_body) / wall_dt;
-        const WallSpeed::Result walls =
-            wall_speed.update(scan, seconds, *intensities, _photometric_base_from_cloud.translation(),
-                              optimized_pose.so3().matrix(), *_wall_axis_body, registered, config.wall_speed);
+        const double acceleration =
+            interval_stats.imu_count > 0
+                ? _wall_axis_body->dot(interval_stats.body_acceleration_sum) / interval_stats.imu_count
+                : 0.0;
+        const WallSpeed::Result walls = wall_speed.update(
+            scan, seconds, *intensities, _photometric_base_from_cloud.translation(), optimized_pose.so3().matrix(),
+            *_wall_axis_body, registered, acceleration, config.wall_speed);
         if (walls.correct) {
           optimized_pose.translation() +=
               (walls.speed - registered) * wall_dt * (optimized_pose.so3() * *_wall_axis_body);
