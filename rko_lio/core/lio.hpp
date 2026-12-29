@@ -551,9 +551,13 @@ public:
     double gravity_alignment_max_yaw_rate_rad_s = 0.05;
 
     /** Take the vehicle's own acceleration, the change of the registered velocity, off the window's
-     *  samples. Without it a car that brakes to a stop is tilted by several degrees. It levels the
-     *  IMU: an error of the extrinsics' pitch then shows in the height. Default off. */
+     *  samples. Without it a car that brakes to a stop is tilted by several degrees. The samples also
+     *  follow the gyro, so that the levelling does not lag behind a registration that keeps pulling the
+     *  tilt, and the gyro's roll and pitch bias is estimated throughout (gyro_bias_step). It levels
+     *  the IMU: an error of the extrinsics' pitch then shows in the height. Default off. */
     bool gravity_alignment_subtract_motion = false;
+    /** Time constant (s) of the gyro bias with gravity_alignment_subtract_motion. */
+    double gravity_alignment_gyro_bias_time_constant_sec = 20.0;
 
     /** Apply the gravity alignment as a rigid re-levelling of the local frame instead of
      *  rotating only the new pose: the pose, the previous pose, the local map and the window

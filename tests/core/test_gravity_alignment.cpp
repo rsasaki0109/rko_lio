@@ -59,3 +59,21 @@ TEST_CASE("Gravity alignment: the own acceleration survives a turn of the world 
   own.reset();
   REQUIRE(own.update(Eigen::Vector3d::Zero(), 0.1).isZero());
 }
+
+TEST_CASE("Gravity alignment: the gyro bias is what registration and levelling undo", "[gravity_alignment]") {
+  // The gyro turns the pose by its bias; the map holds it, but pulls the pitch by 0.1 deg/s, which the
+  // levelling takes back. Only the bias may be learned, and no yaw.
+  const Eigen::Vector3d bias(5e-3, -3e-3, 4e-3);
+  const Sophus::SO3d pull = Sophus::SO3d::rotX(0.01 * M_PI / 180.0);
+  Eigen::Vector3d estimate = Eigen::Vector3d::Zero();
+  const Sophus::SO3d pose = Sophus::SO3d::rotZ(0.7);
+  for (int i = 0; i < 1000; ++i) {
+    const Sophus::SO3d predicted = pose * Sophus::SO3d::exp((bias - estimate) * 0.1);
+    const Sophus::SO3d registered = pose * pull;
+    const Sophus::SO3d levelled = registered * pull.inverse();
+    estimate -= rko_lio::core::gyro_bias_step(predicted, levelled, 20.0);
+  }
+  REQUIRE_THAT(estimate.x(), WithinAbs(bias.x(), 1e-4));
+  REQUIRE_THAT(estimate.y(), WithinAbs(bias.y(), 1e-4));
+  REQUIRE_THAT(estimate.z(), WithinAbs(0.0, 1e-6));
+}

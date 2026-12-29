@@ -2713,6 +2713,14 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
               : Eigen::Vector3d::Zero();
       const Eigen::Vector3d interval_mean_ang_vel_world =
           optimized_pose.so3() * (interval_stats.angular_velocity_sum / interval_stats.imu_count);
+      if (config.gravity_alignment_subtract_motion) {
+        // What the registration changed of the gyro's attitude, the older samples follow: their mean
+        // then shows the tilt of now, not that of half a window ago.
+        const Sophus::SO3d pulled = optimized_pose.so3() * initial_guess.so3().inverse();
+        for (auto& [_, world_accel] : _gravity_alignment_window) {
+          world_accel = pulled * world_accel;
+        }
+      }
       // Sustained turning (world-frame yaw rate) adds centripetal acceleration that does not
       // average out over the window; skip such intervals instead of poisoning the mean.
       if (std::abs(interval_mean_ang_vel_world.z()) <= config.gravity_alignment_max_yaw_rate_rad_s) {
@@ -2751,6 +2759,10 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
           }
           optimized_pose.so3() = alignment.correction * optimized_pose.so3();
         }
+      }
+      if (config.gravity_alignment_subtract_motion && config.gravity_alignment_gyro_bias_time_constant_sec > 0.0) {
+        imu_bias.gyroscope -= gyro_bias_step(initial_guess.so3(), optimized_pose.so3(),
+                                             config.gravity_alignment_gyro_bias_time_constant_sec);
       }
     }
 
