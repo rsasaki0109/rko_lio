@@ -144,6 +144,7 @@ void to_json(BasicJsonType& nlohmann_json_j, const LIO::Config& nlohmann_json_t)
       nlohmann_json_t.gravity_alignment_max_magnitude_deviation;
   nlohmann_json_j["gravity_alignment_max_plausible_tilt_rad"] = nlohmann_json_t.gravity_alignment_max_plausible_tilt_rad;
   nlohmann_json_j["gravity_alignment_max_yaw_rate_rad_s"] = nlohmann_json_t.gravity_alignment_max_yaw_rate_rad_s;
+  nlohmann_json_j["gravity_alignment_subtract_motion"] = nlohmann_json_t.gravity_alignment_subtract_motion;
   nlohmann_json_j["gravity_alignment_relevel_map"] = nlohmann_json_t.gravity_alignment_relevel_map;
   nlohmann_json_j["gravity_alignment_relevel_min_tilt_rad"] = nlohmann_json_t.gravity_alignment_relevel_min_tilt_rad;
   nlohmann_json_j["relevel_on_reset"] = nlohmann_json_t.relevel_on_reset;
@@ -334,6 +335,7 @@ void from_json(const BasicJsonType& nlohmann_json_j, LIO::Config& nlohmann_json_
       .get_to(nlohmann_json_t.gravity_alignment_max_plausible_tilt_rad);
   nlohmann_json_j.at("gravity_alignment_max_yaw_rate_rad_s")
       .get_to(nlohmann_json_t.gravity_alignment_max_yaw_rate_rad_s);
+  nlohmann_json_j.at("gravity_alignment_subtract_motion").get_to(nlohmann_json_t.gravity_alignment_subtract_motion);
   nlohmann_json_j.at("gravity_alignment_relevel_map").get_to(nlohmann_json_t.gravity_alignment_relevel_map);
   nlohmann_json_j.at("gravity_alignment_relevel_min_tilt_rad")
       .get_to(nlohmann_json_t.gravity_alignment_relevel_min_tilt_rad);

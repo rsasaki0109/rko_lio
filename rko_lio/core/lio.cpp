@@ -845,6 +845,7 @@ void LIO::relevel_local_frame(const Sophus::SO3d& correction, const Eigen::Vecto
   for (auto& [_, world_accel] : _gravity_alignment_window) {
     world_accel = correction * world_accel;
   }
+  _own_acceleration.rotate(correction);
 }
 
 void LIO::record_output_pose(const bool registered) {
@@ -964,6 +965,7 @@ Vector3dVector LIO::recover_with_scan(const Vector3dVector& filtered_frame,
     if (level.valid) {
       lidar_state.pose.so3() = level.correction * lidar_state.pose.so3();
       _gravity_alignment_window.clear(); // world-frame samples of the old attitude
+      _own_acceleration.reset();
       ++reset_relevel_count;
       reset_relevel_last_tilt_rad = level.tilt_rad;
       std::cout << "[INFO] Local reset re-levelled by " << level.tilt_rad * 180.0 / M_PI << " deg.\n";
@@ -2702,12 +2704,20 @@ Vector3dVector LIO::register_scan(const Vector3dVector& scan,
     }
     if (config.gravity_window_alignment && interval_stats.imu_count > 0) {
       const Eigen::Vector3d interval_mean_accel = interval_stats.imu_acceleration_sum / interval_stats.imu_count;
+      // Up to the last scan: this one's velocity is known only after the correction. One scan late
+      // makes no difference in a window of many.
+      const Eigen::Vector3d own_acceleration =
+          config.gravity_alignment_subtract_motion
+              ? _own_acceleration.update(lidar_state.pose.so3() * lidar_state.velocity,
+                                         to_seconds(current_lidar_time - lidar_state.time))
+              : Eigen::Vector3d::Zero();
       const Eigen::Vector3d interval_mean_ang_vel_world =
           optimized_pose.so3() * (interval_stats.angular_velocity_sum / interval_stats.imu_count);
       // Sustained turning (world-frame yaw rate) adds centripetal acceleration that does not
       // average out over the window; skip such intervals instead of poisoning the mean.
       if (std::abs(interval_mean_ang_vel_world.z()) <= config.gravity_alignment_max_yaw_rate_rad_s) {
-        _gravity_alignment_window.emplace_back(current_lidar_time, optimized_pose.so3() * interval_mean_accel);
+        _gravity_alignment_window.emplace_back(current_lidar_time,
+                                               optimized_pose.so3() * interval_mean_accel - own_acceleration);
       }
       while (!_gravity_alignment_window.empty() &&
              to_seconds(current_lidar_time - _gravity_alignment_window.front().first) > config.gravity_window_sec) {
